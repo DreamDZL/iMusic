@@ -225,7 +225,7 @@ struct LXPlaylistDetailView: View {
             providerNote = "酷狗公开详情没有可核对的权威总数。"
         case .tx:
             providerNote = "QQ 音乐本次接口返回数无法独立核实是否完整。"
-        case .wy, .aggregate:
+        case .wy, .sd, .aggregate:
             providerNote = ""
         }
         if let declared = detail.declaredTrackCount, declared != detail.tracks.count {

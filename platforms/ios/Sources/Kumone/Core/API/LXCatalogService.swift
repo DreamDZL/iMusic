@@ -645,7 +645,7 @@ enum LXCatalogService {
             set("320k", file?["size_320mp3"] ?? file?["size_320"] ?? item["size_320mp3"])
             set("flac", file?["size_flac"] ?? file?["size_lossless"] ?? item["size_flac"])
             set("flac24bit", file?["size_hires"] ?? file?["size_flac24"] ?? item["size_hires"])
-        case .wy, .aggregate: break
+        case .wy, .sd, .aggregate: break
         }
     }
 
