@@ -24,6 +24,8 @@ struct NowPlayingView: View {
     @State private var artworkSourceKey: String?
     @State private var artworkPalette: ArtworkPaletteTransition
     @State private var activeIndex: Int?
+    @State private var selectedLyricID: Int?
+    @State private var lyricSelectionRevision = 0
     @State private var lyricLineFrames = LyricLineFrameStore()
     /// Lyric scroll viewport, in the "lyricsPage" coordinate space.
     @State private var lyricViewportFrame: CGRect = .zero
@@ -89,13 +91,15 @@ struct NowPlayingView: View {
                 let isCompact = geo.size.width < 720
                 let phoneLandscape = isPhoneLandscape(size: geo.size)
                 Group {
+                    #if os(iOS)
                     if phoneLandscape {
                         phoneLandscapeLayout(size: geo.size)
-                    } else if isCompact {
-                        compactLayout(size: geo.size)
                     } else {
-                        regularLayout(size: geo.size)
+                        if isCompact { compactLayout(size: geo.size) } else { regularLayout(size: geo.size) }
                     }
+                    #else
+                    if isCompact { compactLayout(size: geo.size) } else { regularLayout(size: geo.size) }
+                    #endif
                 }
                 // An intrinsically-wide child must not stretch the controls
                 // and push them off-screen.
@@ -126,6 +130,7 @@ struct NowPlayingView: View {
         #if os(iOS)
         .onChange(of: player.currentTrack?.playbackKey) { _ in
             pageRevision &+= 1
+            selectedLyricID = nil
             lyricsControlsTask?.cancel()
             lyricsControlsVisible = true
             isLyricsDragActive = false
@@ -135,6 +140,12 @@ struct NowPlayingView: View {
             if showLyricsOnMobile, !queuePageVisible { scheduleLyricsControlsAutoHide() }
         }
         #endif
+        .task(id: lyricSelectionRevision) {
+            guard selectedLyricID != nil else { return }
+            try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled else { return }
+            selectedLyricID = nil
+        }
         .onChange(of: showLyricsOnMobile) { _, isShowing in
             if isShowing {
                 revealLyricsControls()
@@ -413,66 +424,60 @@ struct NowPlayingView: View {
 
     // MARK: - Layouts
 
-    @ViewBuilder
+    #if os(iOS)
     private func phoneLandscapeLayout(size: CGSize) -> some View {
-        ZStack(alignment: .bottom) {
-            Group {
-                if queuePageVisible {
-                    #if os(iOS)
-                    appleMusicQueuePage
-                        .padding(.bottom, 54)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("appleMusicQueuePage")
-                    #endif
-                } else if showLyricsOnMobile {
-                    appleMusicLyricsPage()
-                        .transition(Self.playerPageTransition)
-                        .padding(.bottom, 54)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("appleMusicLyricsPage")
-                } else {
-                    let artworkSize = max(0, min(size.height - 124, 240))
-                    HStack(spacing: 28) {
-                        artworkView(size: artworkSize, anchorsCollapse: true)
-                            .scaleEffect(player.isPlaying ? 1 : 0.74)
-                            .animation(reduceMotion ? nil : (player.isPlaying ? NowPlayingMotion.artworkPlay : NowPlayingMotion.artworkPause), value: player.isPlaying)
-                            .modifier(trackSwipe)
-                            .frame(width: artworkSize, height: artworkSize)
+        let metrics = NowPlayingPresentationMetrics.landscape(size: size)
+        return HStack(spacing: metrics.columnSpacing) {
+            artworkView(size: metrics.artwork, anchorsCollapse: true)
+                .scaleEffect(player.isPlaying || reduceMotion ? 1 : 0.86)
+                .animation(reduceMotion ? nil : (player.isPlaying ? NowPlayingMotion.artworkPlay : NowPlayingMotion.artworkPause), value: player.isPlaying)
+                .modifier(trackSwipe)
+                .frame(width: metrics.artwork, height: metrics.artwork)
 
-                        VStack(spacing: 8) {
-                            Spacer(minLength: 0)
+            VStack(spacing: 6) {
+                ZStack(alignment: .top) {
+                    if queuePageVisible {
+                        appleMusicQueuePage(landscape: true)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("appleMusicQueuePage")
+                            .transition(reduceMotion ? .opacity : Self.playerPageTransition)
+                    } else if showLyricsOnMobile {
+                        appleMusicLyricsPage(landscape: true)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("appleMusicLyricsPage")
+                            .transition(reduceMotion ? .opacity : Self.playerPageTransition)
+                    } else {
+                        VStack(spacing: 4) {
                             trackMetaView
-                                #if os(iOS)
                                 .modifier(NativeNowPlayingDismissExclusion())
-                                #endif
-                                .padding(.bottom, 8)
-                            NowPlayingScrubber(showsRemainingTime: true)
+                            Spacer(minLength: 4)
+                            NowPlayingScrubber(onShowQuality: { showQualityPicker = true }, showsRemainingTime: true)
                             primaryTransportControls
                             CompactVolumeControl()
                             Spacer(minLength: 0)
                         }
-                        .frame(maxWidth: 420)
+                        .frame(maxHeight: .infinity)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("appleMusicSongPage")
+                        .transition(reduceMotion ? .opacity : Self.playerPageTransition)
                     }
-                    .padding(.horizontal, 36)
-                    .padding(.vertical, 36)
-                    .padding(.bottom, 54)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("appleMusicSongPage")
-                    .transition(Self.playerPageTransition)
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(pageAnimation, value: showLyricsOnMobile)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(pageAnimation, value: showLyricsOnMobile)
+                .animation(pageAnimation, value: queuePageVisible)
 
-            songPageAccessoryControls
-                .frame(maxWidth: 360)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 26)
-                .padding(.bottom, 8)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("nowPlayingAccessoryControls")
+                songPageAccessoryControls
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("nowPlayingAccessoryControls")
+            }
         }
+        .padding(.horizontal, metrics.horizontalInset)
+        .padding(.top, metrics.topInset)
+        .padding(.bottom, 8)
+        .frame(maxWidth: 1100, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
     }
+    #endif
 
     private func regularLayout(size: CGSize) -> some View {
         #if os(iOS)
@@ -537,7 +542,7 @@ struct NowPlayingView: View {
                 Group {
                     if queuePageVisible {
                         #if os(iOS)
-                        appleMusicQueuePage
+                        appleMusicQueuePage()
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("appleMusicQueuePage")
                         #endif
@@ -704,10 +709,10 @@ struct NowPlayingView: View {
     #if os(iOS)
     /// The queue is a peer page, not an extra sheet above the player. Closing
     /// it restores the song/lyrics mode that was visible before it opened.
-    private var appleMusicQueuePage: some View {
-        VStack(alignment: .leading, spacing: 18) {
+    private func appleMusicQueuePage(landscape: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: landscape ? 8 : 18) {
             HStack(spacing: 12) {
-                artworkPlaceholder(size: 56)
+                if !landscape { artworkPlaceholder(size: 56) }
                 trackMeta(compact: true)
             }
 
@@ -753,8 +758,8 @@ struct NowPlayingView: View {
             .accessibilityIdentifier("nowPlayingQueueScrollView")
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 32)
-        .padding(.top, 22)
+        .padding(.horizontal, landscape ? 0 : 32)
+        .padding(.top, landscape ? 0 : 22)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     #endif
@@ -841,24 +846,27 @@ struct NowPlayingView: View {
     ///   never auto-hide (landscape keeps its accessory row).
     private func appleMusicLyricsPage(
         revealRegionHeight: CGFloat? = nil,
-        usesSharedArtwork: Bool = false
+        usesSharedArtwork: Bool = false,
+        landscape: Bool = false
     ) -> some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    if usesSharedArtwork {
-                        artworkPlaceholder(size: 56)
-                    } else {
-                        artworkView(size: 56, identifier: "lyricsHeaderArtwork", anchorsCollapse: true)
+                    if !landscape {
+                        if usesSharedArtwork {
+                            artworkPlaceholder(size: 56)
+                        } else {
+                            artworkView(size: 56, identifier: "lyricsHeaderArtwork", anchorsCollapse: true)
+                        }
                     }
-                    trackMeta(compact: true)
+                    trackMeta(compact: !landscape)
                 }
-                .padding(.bottom, 14)
+                .padding(.bottom, landscape ? 4 : 14)
 
                 lyricsColumn
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if hasLyricTranslation, lyricsControlsVisible {
+                if hasLyricTranslation, landscape || lyricsControlsVisible {
                     HStack {
                         Button { settings.showLyricsTranslation.toggle() } label: {
                             Image(systemName: "character.bubble.fill")
@@ -876,8 +884,8 @@ struct NowPlayingView: View {
             }
             // Same side margin as the playback deck so lyrics, header and
             // controls share one leading edge.
-            .padding(.horizontal, 32)
-            .padding(.top, 22)
+            .padding(.horizontal, landscape ? 0 : 32)
+            .padding(.top, landscape ? 0 : 22)
             .frame(width: geometry.size.width, height: geometry.size.height)
             .contentShape(Rectangle())
             .coordinateSpace(name: "lyricsPage")
@@ -901,14 +909,23 @@ struct NowPlayingView: View {
                     // inside the lyric viewport count; the header never seeks.
                     guard lyricViewportFrame.contains(value.location),
                           let id = lyricLineFrames.frames.first(where: { $0.value.contains(value.location) })?.key,
-                          let line = player.lyrics?.lines.first(where: { $0.id == id }),
-                          line.time.isFinite else { return }
-                    resumeTask?.cancel()
-                    isUserScrolling = false
-                    player.seek(to: line.time)
-                    if lyricsControlsVisible { scheduleLyricsControlsAutoHide() }
+                          let line = player.lyrics?.lines.first(where: { $0.id == id }) else { return }
+                    seekToLyric(line)
                 })
         }
+    }
+
+    private func seekToLyric(_ line: LyricLine) {
+        guard line.time.isFinite else { return }
+        resumeTask?.cancel()
+        isUserScrolling = false
+        #if os(iOS)
+        motionFrameRate.request()
+        #endif
+        selectedLyricID = line.id
+        lyricSelectionRevision &+= 1
+        player.seek(to: line.time)
+        if lyricsControlsVisible { scheduleLyricsControlsAutoHide() }
     }
 
     private func revealLyricsControls() {
@@ -1561,6 +1578,10 @@ struct NowPlayingView: View {
                         Label("加入歌单…", systemImage: "music.note.list")
                     }
 
+                    #if os(iOS)
+                    TrackDownloadAction(track: track)
+                    #endif
+
                     Button {
                         showQualityPicker = true
                     } label: {
@@ -1947,7 +1968,8 @@ struct NowPlayingView: View {
     /// size as playback advances. Browsing (manual scroll) removes the blur
     /// so the whole page is readable.
     private func bigLyricLine(_ line: LyricLine, isActive: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let selected = line.id == selectedLyricID
+        return VStack(alignment: .leading, spacing: 6) {
             if settings.lyricsAnnotation == .romaji, let romaji = line.romaji {
                 Text(romaji)
                     .font(.callout.weight(.semibold))
@@ -1958,7 +1980,7 @@ struct NowPlayingView: View {
             LyricMainText(
                 line: line, isActive: isActive,
                 font: .system(size: lyricFontSize, weight: .bold),
-                inactiveOpacity: isUserScrolling ? 0.5 : 0.32,
+                inactiveOpacity: selected ? 0.62 : (isUserScrolling ? 0.5 : 0.32),
                 rubySize: lyricFontSize * 0.86,
                 uniformWeight: true,
                 inactiveScale: 1,
@@ -1976,7 +1998,20 @@ struct NowPlayingView: View {
         // Render-only emphasis keeps adjacent lyric lines from reflowing.
         .scaleEffect(isActive ? Self.activeLyricScale : 1, anchor: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
+        .background {
+            RoundedRectangle(cornerRadius: Theme.Radius.standard)
+                .fill(.white.opacity(selected ? 0.16 : 0))
+                .padding(.horizontal, -8)
+        }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityIdentifier("synchronizedLyric-\(line.id)")
+        .accessibilityAction { seekToLyric(line) }
+        .sensoryFeedback(.selection, trigger: selected) { _, newValue in newValue }
+        .animation(reduceMotion ? nil : AppAnimation.quick, value: selected)
         // Frames go into a reference box, not @State: they change on every
         // scroll frame, and publishing them re-rendered the whole player.
         .onGeometryChange(for: CGRect.self) {
@@ -1986,7 +2021,7 @@ struct NowPlayingView: View {
         }
         .onDisappear { lyricLineFrames.frames[line.id] = nil }
         // One depth blur for the whole line (main text, romaji, translation).
-        .blur(radius: lyricBlurRadius(for: line.id, isActive: isActive))
+        .blur(radius: lyricBlurRadius(for: line.id, isActive: isActive || selected))
         .animation(reduceMotion ? .easeOut(duration: 0.2) : NowPlayingMotion.lyricEmphasis, value: isActive)
         .animation(.easeOut(duration: 0.25), value: isUserScrolling)
     }

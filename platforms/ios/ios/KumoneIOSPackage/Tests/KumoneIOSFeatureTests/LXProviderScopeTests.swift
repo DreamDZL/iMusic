@@ -34,7 +34,7 @@ struct LXProviderScopeTests {
         """#)
     }
 
-    @Test func exposesOnlyFourProvidersAndResolvesUnmarkedNetEase() async throws {
+    @Test func exposesSupportedProvidersAndResolvesUnmarkedNetEase() async throws {
         let resolver = service(source(#"""
         lx.on(lx.EVENT_NAMES.request, ({source, info}) => {
             if (source !== 'wy' || info.musicInfo.songmid !== '186016') throw new Error('wrong provider ID')
@@ -48,15 +48,15 @@ struct LXProviderScopeTests {
         let result = try await resolver.resolveMusicURL(for: track(), quality: "standard")
         #expect(result.url.lastPathComponent == "audio.mp3")
         #expect(!result.qualityIsVerified)
-        #expect(Set(resolver.capabilities.keys) == Set(["kw", "kg", "tx", "wy"]))
-        #expect(Set(resolver.qualityCapabilities.keys) == Set(["kw", "kg", "tx", "wy"]))
+        #expect(Set(resolver.capabilities.keys) == Set(["kw", "kg", "tx", "wy", "sd", "qs"]))
+        #expect(Set(resolver.qualityCapabilities.keys) == Set(["kw", "kg", "tx", "wy", "sd", "qs"]))
     }
 
     @Test func retiredOnlyScriptHasNoHealthCheckInterface() async {
         let retired = source(#"""
         lx.on(lx.EVENT_NAMES.request, () => 'https://fixture.invalid/retired.mp3')
         const declaration = {type:'music',actions:['musicUrl'],qualitys:['128k']}
-        lx.send(lx.EVENT_NAMES.inited, {sources:{mg:declaration,sd:declaration,qs:declaration}})
+        lx.send(lx.EVENT_NAMES.inited, {sources:{mg:declaration}})
         """#)
         let result = await LXUserAPIService().checkSource(retired)
         #expect(result.status == .unavailable)
@@ -69,11 +69,8 @@ struct LXProviderScopeTests {
             return nil
         })
         let legacyTracks = [
-            track(source: "sd", id: legacyID),
-            track(source: "qs", id: legacyID),
             track(source: "mg", id: legacyID),
             track(source: " ", id: legacyID, metadata: ["source": "migu"]),
-            track(id: legacyID, metadata: ["qishuiTrackID": String(legacyID)]),
             track(source: "wy", id: legacyID, metadata: ["source": "sd"]),
             track(source: "unknown", id: legacyID)
         ]
@@ -88,6 +85,31 @@ struct LXProviderScopeTests {
             #expect(qualities.isEmpty)
         }
         #expect(resolver.statusMessage == "未加载音源")
+    }
+
+    @Test func qishuiUsesEachDeclaredAliasAndPreservesStringIdentity() async throws {
+        let resolver = service(source(#"""
+        lx.on(lx.EVENT_NAMES.request, ({source, action, info}) => {
+            const music = info.musicInfo
+            for (const key of ['songmid', 'id', 'songId', 'trackId', 'track_id']) {
+                if (music[key] !== '7409001029981636620') throw new Error('wrong Qishui ID')
+            }
+            if (music.source !== source) throw new Error('wrong musicInfo source')
+            if (action === 'lyric' && source === 'sd') return '[00:01.000]fixture'
+            if (action === 'musicUrl' && source === 'qs') return 'https://fixture.invalid/audio.m4a'
+            throw new Error('wrong Qishui route')
+        })
+        lx.send(lx.EVENT_NAMES.inited, {sources:{
+            sd:{type:'music',actions:['lyric'],qualitys:[]},
+            qs:{type:'music',actions:['musicUrl'],qualitys:['128k']}
+        }})
+        """#))
+        let original = track(id: legacyID, metadata: ["qishuiTrackID": String(legacyID)])
+        #expect(original.normalizedForLXPlayback().source == "sd")
+        let audio = try await resolver.resolveMusicURL(for: original, quality: "standard")
+        let lyrics = try await resolver.resolveLyrics(for: original)
+        #expect(audio.url.lastPathComponent == "audio.m4a")
+        #expect(lyrics.lyric == "[00:01.000]fixture")
     }
 
     @Test func enabledFallbackUsesMatchedIDForAudioLyricsAndQuality() async throws {

@@ -115,6 +115,7 @@ final class SearchViewModel: ObservableObject {
     func setPlatform(_ newPlatform: LXCatalogPlatform) {
         guard newPlatform != platform else { return }
         platform = newPlatform
+        if newPlatform == .sd, tab == .playlists { tab = .songs }
         invalidatePendingResults()
     }
 
@@ -192,7 +193,7 @@ final class SearchViewModel: ObservableObject {
             async let songsTask: [Track]? = try? await LXCatalogService.search(
                 trimmed, platform: platform, limit: 12
             )
-            async let playlistsTask: [LXPlaylistSummary]? = try? await LXCatalogService.searchSonglists(
+            async let playlistsTask: [LXPlaylistSummary]? = platform == .sd ? [] : try? await LXCatalogService.searchSonglists(
                 trimmed, platform: platform, limit: 12
             )
             let songResults = await songsTask
@@ -207,12 +208,14 @@ final class SearchViewModel: ObservableObject {
                 didFail = true
             }
             let playlistResults = await playlistsTask
-            if let result = playlistResults {
+            if platform != .sd {
                 guard isCurrentRequest() else { return }
-                playlists = result
-                didLoad = true
-            } else {
-                didFail = true
+                if let result = playlistResults {
+                    playlists = result
+                    didLoad = true
+                } else {
+                    didFail = true
+                }
             }
         case .songs:
             do {
@@ -286,7 +289,9 @@ final class SearchViewModel: ObservableObject {
         let providers = LXCatalogPlatform.providerCases
         var requests = Set<CatalogueRequest>()
         if tab != .playlists { requests.formUnion(providers.map(CatalogueRequest.songs)) }
-        if tab == .all || tab == .playlists { requests.formUnion(providers.map(CatalogueRequest.playlists)) }
+        if tab == .all || tab == .playlists {
+            requests.formUnion(LXCatalogPlatform.discoveryCases.map(CatalogueRequest.playlists))
+        }
         requests.subtract(completedRequests)
         let searchSongs = self.searchSongs
         await withTaskGroup(of: (CatalogueRequest, CatalogueResult).self) { group in
@@ -664,7 +669,7 @@ struct SearchView: View {
 
     private var tabPicker: some View {
         Picker("搜索类型", selection: $model.tab) {
-            ForEach(SearchViewModel.Tab.allCases) { tab in
+            ForEach(SearchViewModel.Tab.allCases.filter { model.platform != .sd || $0 != .playlists }) { tab in
                 Text(tab.rawValue).tag(tab)
             }
         }

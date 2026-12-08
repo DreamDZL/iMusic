@@ -64,6 +64,14 @@ enum NowPlayingPresentationMetrics {
     static let controlsRevealHitHeight: CGFloat = 132
     static let controlsTransitionOffset: CGFloat = 30
     static let controlsTransitionScale: CGFloat = 0.97
+    static func landscape(size: CGSize) -> (artwork: CGFloat, horizontalInset: CGFloat, columnSpacing: CGFloat, topInset: CGFloat) {
+        let inset = max(16, min(size.width * 0.04, 36))
+        let spacing = max(20, min(size.width * 0.045, 44))
+        let top: CGFloat = 28
+        let artwork = max(0, min(size.height - top - 8, (size.width - inset * 2 - spacing) * 0.44, 420))
+        return (artwork, inset, spacing, top)
+    }
+
     static let lyricsControlsAutoHideDelay = Duration.seconds(3)
     /// After the reader stops scrolling, lyrics glide back to the sung line.
     static let lyricsBrowseResumeDelay = Duration.milliseconds(2500)

@@ -620,11 +620,11 @@ final class LXUserAPIService: ObservableObject {
             if let info = payload["info"] as? [String: Any],
                let sources = info["sources"] as? [String: Any] {
                 receivedSourceCapabilities = true
-                capabilities = Self.providerIDs.reduce(into: [:]) { result, platform in
+                capabilities = (Self.providerIDs + ["qs"]).reduce(into: [:]) { result, platform in
                     guard let value = sources[platform] as? [String: Any] else { return }
                     result[platform] = value["actions"] as? [String] ?? []
                 }
-                qualityCapabilities = Self.providerIDs.reduce(into: [:]) { result, platform in
+                qualityCapabilities = (Self.providerIDs + ["qs"]).reduce(into: [:]) { result, platform in
                     guard let value = sources[platform] as? [String: Any] else { return }
                     result[platform] = value["qualitys"] as? [String] ?? []
                 }
@@ -751,7 +751,14 @@ final class LXUserAPIService: ObservableObject {
 
     private func request(source: String, action: String, info: [String: Any]) async throws -> [String: Any] {
         guard context != nil else { throw LXError.noSource }
-        guard supports(source, action: action) else { throw LXError.missingCapability(source, action) }
+        guard let route = scriptPlatform(for: source, action: action) else {
+            throw LXError.missingCapability(source, action)
+        }
+        var payload = info
+        if route != source, var music = payload["musicInfo"] as? [String: Any] {
+            music["source"] = route
+            payload["musicInfo"] = music
+        }
         let requestKey = "request__\(UUID().uuidString)"
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -761,7 +768,7 @@ final class LXUserAPIService: ObservableObject {
                 }
                 pending[requestKey] = continuation
                 callJS(action: "request", data: ["requestKey": requestKey,
-                                                    "data": ["source": source, "action": action, "info": info]])
+                                                    "data": ["source": route, "action": action, "info": payload]])
                 requestTimeoutTasks[requestKey] = Task { @MainActor [weak self] in
                     do {
                         try await Task.sleep(for: .seconds(20))
@@ -873,12 +880,18 @@ final class LXUserAPIService: ObservableObject {
 
     private func sourceCandidates(primary: String?, action: String, fallbackEnabled: Bool) -> [String] {
         var platforms = primary.map { [$0] } ?? []
-        if fallbackEnabled { platforms += ["wy", "kw", "kg", "tx"].filter { $0 != primary } }
+        if fallbackEnabled { platforms += ["wy", "kw", "kg", "tx", "sd"].filter { $0 != primary } }
         return platforms.filter { supports($0, action: action) }
     }
 
     private func supports(_ source: String, action: String) -> Bool {
-        Self.providerIDs.contains(source) && capabilities[source]?.contains(action) == true
+        scriptPlatform(for: source, action: action) != nil
+    }
+
+    private func scriptPlatform(for source: String, action: String) -> String? {
+        if capabilities[source]?.contains(action) == true { return source }
+        if source == "sd", capabilities["qs"]?.contains(action) == true { return "qs" }
+        return nil
     }
 
     private func trackForRequest(_ track: Track, primary: String?, on platform: String) async -> Track? {
@@ -986,13 +999,11 @@ final class LXUserAPIService: ObservableObject {
     }
 
     private func primaryPlatform(for track: Track) -> String? {
-        // Legacy records can carry a retired ID without a top-level source.
-        guard track.sourceMetadata["qishuiTrackID"] == nil else { return nil }
         let markers = [track.source, track.sourceMetadata["source"]]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
         // Native NetEase catalogue responses don't carry a source marker.
-        guard let first = markers.first else { return "wy" }
+        guard let first = markers.first else { return track.sourceMetadata["qishuiTrackID"] == nil ? "wy" : "sd" }
         guard let platform = providerID(for: first),
               markers.allSatisfy({ providerID(for: $0) == platform }) else { return nil }
         return platform
@@ -1005,6 +1016,7 @@ final class LXUserAPIService: ObservableObject {
         case "kw", "kuwo": return "kw"
         case "kg", "kugou": return "kg"
         case "tx", "qq", "qqmusic", "qq-music": return "tx"
+        case "sd", "qs", "soda", "sodamusic", "soda-music", "qishui", "qishui-music": return "sd"
         default: return nil
         }
     }
@@ -1158,7 +1170,8 @@ final class LXUserAPIService: ObservableObject {
     /// the actual file quality.
     private func supportedQualityNames(for track: Track, platform: String) -> [String] {
         let order = Self.qualityOrder
-        let declared = qualityCapabilities[platform, default: []]
+        let route = scriptPlatform(for: platform, action: "musicUrl") ?? platform
+        let declared = qualityCapabilities[route, default: []]
             .map { Self.normalizedQuality($0) }
             .filter { order.contains($0) }
         let sourceNames = declared.isEmpty ? ["128k"] : order.filter(declared.contains)
@@ -1176,7 +1189,8 @@ final class LXUserAPIService: ObservableObject {
     /// exact token advertised by the active source.
     private func protocolQualityToken(_ quality: String, platform: String) -> String {
         let canonical = Self.normalizedQuality(quality)
-        return qualityCapabilities[platform, default: []].first {
+        let route = scriptPlatform(for: platform, action: "musicUrl") ?? platform
+        return qualityCapabilities[route, default: []].first {
             Self.normalizedQuality($0) == canonical
         } ?? quality
     }
@@ -1187,6 +1201,7 @@ final class LXUserAPIService: ObservableObject {
         // internal Track. The base shape follows LX Mobile's toOldMusicInfo().
         let songmid = track.sourceMetadata["songmid"]
             ?? track.sourceMetadata["songId"]
+            ?? track.sourceMetadata["qishuiTrackID"]
             ?? String(track.id)
         let albumID = track.sourceMetadata["albumId"] ?? String(track.album.id)
         let canonicalQualities = requestedQualities?.isEmpty == false
@@ -1233,6 +1248,8 @@ final class LXUserAPIService: ObservableObject {
                 ? track.sourceMetadata["strMediaMid"]!
                 : (track.sourceMetadata["media_mid"] ?? "")
             info["albumMid"] = track.sourceMetadata["albumMid"] ?? ""
+        case "sd":
+            for key in ["id", "songId", "trackId", "track_id"] { info[key] = songmid }
         default:
             break
         }

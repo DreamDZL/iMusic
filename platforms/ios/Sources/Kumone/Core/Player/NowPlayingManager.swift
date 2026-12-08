@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import MediaPlayer
 
@@ -13,14 +14,31 @@ final class NowPlayingManager {
     private var baseArtist = ""
     private var currentLyric = ""
     private var isAttached = false
+    #if os(iOS)
+    private var session: MPNowPlayingSession?
+    #endif
+
+    private var infoCenter: MPNowPlayingInfoCenter {
+        #if os(iOS)
+        if let session { return session.nowPlayingInfoCenter }
+        #endif
+        return .default()
+    }
 
     private init() {}
 
-    func attach(to player: PlayerService) {
+    func attach(to player: PlayerService, engine: AVPlayer) {
         self.player = player
         guard !isAttached else { return }
         isAttached = true
+        #if os(iOS)
+        let session = MPNowPlayingSession(players: [engine])
+        session.automaticallyPublishesNowPlayingInfo = false
+        self.session = session
+        let center = session.remoteCommandCenter
+        #else
         let center = MPRemoteCommandCenter.shared()
+        #endif
 
         center.playCommand.addTarget { [weak player] _ in
             guard let player, player.hasCurrentTrack else { return .noActionableNowPlayingItem }
@@ -59,7 +77,11 @@ final class NowPlayingManager {
 
     /// Reflects the current track's hearted state on the like command.
     func refreshLikeState() {
+        #if os(iOS)
+        session?.remoteCommandCenter.likeCommand.isActive = false
+        #else
         MPRemoteCommandCenter.shared().likeCommand.isActive = false
+        #endif
     }
 
     func updateMetadata(for track: Track, duration: TimeInterval) {
@@ -71,17 +93,18 @@ final class NowPlayingManager {
             MPMediaItemPropertyArtist: track.artistNames,
             MPMediaItemPropertyAlbumTitle: track.album.name,
             MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyExternalContentIdentifier: track.playbackKey,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
             MPNowPlayingInfoPropertyPlaybackRate: 0.0,
             // Declare the session as audio so system surfaces treat it as a
             // complete now-playing app (best-effort hardening for #36/#40).
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        infoCenter.nowPlayingInfo = info
         // Metadata is published before the asynchronous source resolver has a
         // playable AVPlayerItem. Do not advertise playback until the engine
         // confirms that it actually started.
-        MPNowPlayingInfoCenter.default().playbackState = .paused
+        infoCenter.playbackState = .paused
         refreshLikeState()
 
         artworkTask?.cancel()
@@ -99,7 +122,7 @@ final class NowPlayingManager {
                   let self, !Task.isCancelled else { return }
             let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             self.info[MPMediaItemPropertyArtwork] = artwork
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
+            self.infoCenter.nowPlayingInfo = self.info
         }
     }
 
@@ -121,7 +144,7 @@ final class NowPlayingManager {
         if let rate {
             info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        infoCenter.nowPlayingInfo = info
     }
     #endif
 
@@ -142,10 +165,15 @@ final class NowPlayingManager {
     func updateElapsed(_ elapsed: TimeInterval, rate: Double) {
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        infoCenter.nowPlayingInfo = info
+        #if os(iOS)
+        if rate > 0, let session, !session.isActive, session.canBecomeActive {
+            session.becomeActiveIfPossible(completion: nil)
+        }
+        #endif
         let state: MPNowPlayingPlaybackState = rate > 0 ? .playing : .paused
-        if MPNowPlayingInfoCenter.default().playbackState != state {
-            MPNowPlayingInfoCenter.default().playbackState = state
+        if infoCenter.playbackState != state {
+            infoCenter.playbackState = state
         }
     }
 }

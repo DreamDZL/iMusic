@@ -12,10 +12,11 @@ enum LXCatalogPlatform: String, CaseIterable, Identifiable, Sendable {
     case kg
     case tx
     case wy
+    case sd
 
     static var catalogueCases: [LXCatalogPlatform] { allCases }
     static var providerCases: [LXCatalogPlatform] { allCases.filter { $0 != .aggregate } }
-    static var discoveryCases: [LXCatalogPlatform] { providerCases }
+    static var discoveryCases: [LXCatalogPlatform] { providerCases.filter { $0 != .sd } }
 
     var id: String { rawValue }
     var displayName: String {
@@ -25,6 +26,7 @@ enum LXCatalogPlatform: String, CaseIterable, Identifiable, Sendable {
         case .kg: return "酷狗"
         case .tx: return "QQ 音乐"
         case .wy: return "网易云"
+        case .sd: return "汽水音乐"
         }
     }
     var sourceID: String? {
@@ -34,6 +36,7 @@ enum LXCatalogPlatform: String, CaseIterable, Identifiable, Sendable {
         case .kg: return "kg"
         case .tx: return "tx"
         case .wy: return "wy"
+        case .sd: return "sd"
         }
     }
 
@@ -153,6 +156,7 @@ enum LXCatalogService {
         case .kg: return try await searchKugou(keyword, page: page, limit: limit)
         case .tx: return try await searchQQ(keyword, page: page, limit: limit)
         case .wy: return try await searchNetease(keyword, page: page, limit: limit)
+        case .sd: return try await QishuiSearch.shared.search(keyword, page: page, limit: limit)
         case .aggregate: throw LXCatalogError.unsupported
         }
     }
@@ -233,7 +237,7 @@ enum LXCatalogService {
         switch source {
         case .tx:
             return firstText(track.sourceMetadata["albumMid"], track.sourceMetadata["albumId"])
-        case .kw, .kg:
+        case .kw, .kg, .sd:
             return firstText(track.sourceMetadata["albumId"],
                              track.album.id > 0 ? String(track.album.id) : nil)
         case .wy, .aggregate:
@@ -887,6 +891,8 @@ enum LXCatalogService {
         case "kg", "kugou": return try await nativeKugouLyrics(for: track)
         case "tx", "qq", "qqmusic": return try await nativeQQLyrics(for: track)
         case "wy", "netease", "163": return try await nativeNeteaseLyrics(for: track)
+        case "sd", "qs", "soda", "sodamusic", "soda-music", "qishui", "qishui-music":
+            return try await QishuiSearch.shared.nativeLyrics(for: track)
         default: throw LXCatalogError.unsupported
         }
     }
@@ -1047,7 +1053,7 @@ enum LXCatalogService {
                                   description: $0.copywriter, author: $0.creator?.nickname,
                                   source: .wy)
             }
-        case .aggregate:
+        case .aggregate, .sd:
             throw LXCatalogError.unsupported
         }
     }
@@ -1080,7 +1086,7 @@ enum LXCatalogService {
                 : result
         case .wy:
             return try await searchSonglists(category, platform: platform, page: page, limit: limit)
-        case .aggregate:
+        case .aggregate, .sd:
             throw LXCatalogError.unsupported
         }
     }
@@ -1220,7 +1226,7 @@ enum LXCatalogService {
         case .kg: return try await searchKugouSonglists(keyword, page: page, limit: limit)
         case .tx: return try await searchQQSonglists(keyword, page: page, limit: limit)
         case .wy: return try await searchNeteaseSonglists(keyword, page: page, limit: limit)
-        case .aggregate: throw LXCatalogError.unsupported
+        case .aggregate, .sd: throw LXCatalogError.unsupported
         }
     }
 
@@ -1346,7 +1352,7 @@ enum LXCatalogService {
         case .wy:
             let result = try await NeteaseAPI.searchDefaultKeyword()
             return result.map { [$0] } ?? []
-        case .aggregate: throw LXCatalogError.unsupported
+        case .aggregate, .sd: throw LXCatalogError.unsupported
         }
     }
 
@@ -1492,7 +1498,7 @@ enum LXCatalogService {
             return LXPlaylistDetail(id: id, name: name, coverURL: cover, description: nil,
                                     author: nil, playCount: 0,
                                     tracks: tracks, source: .kg)
-        case .aggregate: throw LXCatalogError.unsupported
+        case .aggregate, .sd: throw LXCatalogError.unsupported
         }
     }
 
@@ -1592,7 +1598,7 @@ enum LXCatalogService {
             metadata["albumId"] = albumMid
             addQualityMetadata(&metadata, from: item, source: source)
             if let albumImageURL { metadata["coverURL"] = albumImageURL }
-        case .aggregate, .wy:
+        case .aggregate, .wy, .sd:
             return nil
         }
 

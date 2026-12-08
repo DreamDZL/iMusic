@@ -509,7 +509,7 @@ final class PlayerService: ObservableObject {
             }
         }
 
-        NowPlayingManager.shared.attach(to: self)
+        NowPlayingManager.shared.attach(to: self, engine: engine)
         restoreState()
     }
 

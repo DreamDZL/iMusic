@@ -69,9 +69,9 @@ test('full source Promise -> lx.request -> native HTTP response -> musicUrl resu
   assert.equal(response.result.data.url, 'https://fixture.invalid/audio.mp3')
 })
 
-test('keep all four supported providers and ignore retired declarations', async () => {
-  const supported = ['kw', 'kg', 'tx', 'wy']
-  const retired = ['mg', 'sd', 'qs', 'git', 'local']
+test('keep supported providers and both Qishui aliases while ignoring retired declarations', async () => {
+  const supported = ['kw', 'kg', 'tx', 'wy', 'sd', 'qs']
+  const retired = ['mg', 'git', 'local']
   const sources = Object.fromEntries([...supported, ...retired].map(source => [source, {
     type: 'music', actions: ['musicUrl'], qualitys: ['128k'],
   }]))

@@ -1,4 +1,5 @@
 #if os(iOS)
+import AVFoundation
 import Combine
 import Foundation
 
@@ -24,15 +25,26 @@ final class DownloadManager: NSObject, ObservableObject {
         var fraction: Double?
     }
 
+    struct FailedDownload: Identifiable {
+        let id: String
+        let track: Track
+        let quality: AudioQuality
+        let message: String
+    }
+
     static let shared = DownloadManager()
+    nonisolated static let maximumFileSize: Int64 = 400 * 1024 * 1024
 
     @Published private(set) var records: [Record] = []
     @Published private(set) var activeDownloads: [String: ActiveDownload] = [:]
 
+    @Published private(set) var failedDownloads: [String: FailedDownload] = [:]
+
+    private var transferTasks: [String: URLSessionDownloadTask] = [:]
     private var tasks: [String: Task<Void, Never>] = [:]
     private var continuations: [Int: CheckedContinuation<(URL, URLResponse), Error>] = [:]
     private lazy var session: URLSession = {
-        let configuration = URLSessionConfiguration.default
+        let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 60 * 60
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
@@ -75,6 +87,7 @@ final class DownloadManager: NSObject, ObservableObject {
             return
         }
         guard tasks[key] == nil else { return }
+        failedDownloads[key] = nil
 
         let requestedQuality = quality ?? SettingsManager.shared.audioQuality
         activeDownloads[key] = ActiveDownload(id: key, track: normalized,
@@ -86,38 +99,56 @@ final class DownloadManager: NSObject, ObservableObject {
             guard let self else { return }
             defer {
                 self.activeDownloads[key] = nil
+                self.transferTasks[key] = nil
                 self.tasks[key] = nil
             }
             do {
                 let resolved = try await LXUserAPIService.shared.resolveDownloadMusicURL(
                     for: normalized, quality: requestedQuality.rawValue)
-                let (temporaryURL, response) = try await self.downloadFile(from: resolved.url,
-                                                                            key: key)
-                if let response = response as? HTTPURLResponse,
-                   !(200..<300).contains(response.statusCode) {
-                    throw DownloadError.http(response.statusCode)
-                }
+                try Task.checkCancellation()
+                let (temporaryURL, response) = try await self.downloadFile(from: resolved.url, key: key)
+                defer { try? FileManager.default.removeItem(at: temporaryURL) }
+                try Task.checkCancellation()
+                let bytes = try temporaryURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                try Self.validate(response: response, bytes: Int64(bytes))
 
                 try FileManager.default.createDirectory(at: Self.downloadDirectory,
                                                          withIntermediateDirectories: true)
-                let ext = Self.fileExtension(for: resolved.url)
+                let ext = Self.fileExtension(for: response, fallback: resolved.url)
                 let fileName = "\(UUID().uuidString).\(ext)"
                 let destination = Self.downloadDirectory.appendingPathComponent(fileName)
-                try? FileManager.default.removeItem(at: destination)
                 try FileManager.default.moveItem(at: temporaryURL, to: destination)
-                let item = Record(id: key, track: normalized, quality: resolved.quality,
-                                  qualityVerified: resolved.qualityIsVerified,
-                                  fileName: fileName, createdAt: Date())
-                records.insert(item, at: 0)
-                save()
-                ToastCenter.shared.show("已下载 \(normalized.name)")
-            } catch is CancellationError {
-                // A cancelled task is silent; the user can start it again.
-                if !Task.isCancelled {
-                    ToastCenter.shared.show("音源配置已更改，请重新开始下载")
+                do {
+                    let asset = AVURLAsset(url: destination)
+                    let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+                    guard try await asset.load(.isPlayable), !audioTracks.isEmpty else {
+                        throw DownloadError.invalidAudio
+                    }
+                    try Task.checkCancellation()
+                    let item = Record(id: key, track: normalized, quality: resolved.quality,
+                                      qualityVerified: resolved.qualityIsVerified,
+                                      fileName: fileName, createdAt: Date())
+                    let updated = [item] + records.filter { $0.id != key }
+                    try save(updated)
+                    records = updated
+                } catch {
+                    try? FileManager.default.removeItem(at: destination)
+                    throw error
                 }
+                ToastCenter.shared.show("已下载 \(normalized.name)")
             } catch {
-                ToastCenter.shared.show("下载失败：\(error.localizedDescription)")
+                guard !Task.isCancelled else { return }
+                let message: String
+                if error is CancellationError {
+                    message = "音源配置已更改，请重试"
+                } else if let downloadError = error as? DownloadError {
+                    message = downloadError.localizedDescription
+                } else {
+                    message = "无法下载，请检查音源、网络及可用空间"
+                }
+                failedDownloads[key] = FailedDownload(id: key, track: normalized,
+                                                     quality: requestedQuality, message: message)
+                ToastCenter.shared.show(message)
             }
         }
         tasks[key] = task
@@ -137,28 +168,44 @@ final class DownloadManager: NSObject, ObservableObject {
         return result.isEmpty ? [.standard] : result
     }
 
+    func cancel(_ download: ActiveDownload) {
+        tasks[download.id]?.cancel()
+    }
+
+    func dismissFailure(_ download: FailedDownload) {
+        failedDownloads[download.id] = nil
+    }
+
     func delete(_ record: Record) {
-        tasks[record.id]?.cancel()
-        tasks[record.id] = nil
-        activeDownloads[record.id] = nil
-        try? FileManager.default.removeItem(at: record.fileURL)
-        records.removeAll { $0.id == record.id }
-        save()
+        guard records.contains(record) else { return }
+        do {
+            if FileManager.default.fileExists(atPath: record.fileURL.path) {
+                try FileManager.default.removeItem(at: record.fileURL)
+            }
+            records.removeAll { $0.id == record.id }
+            try save(records)
+        } catch {
+            ToastCenter.shared.show("无法更新下载记录，请重试")
+        }
     }
 
     private func downloadFile(from url: URL, key: String) async throws -> (URL, URLResponse) {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 let task = session.downloadTask(with: url)
                 task.taskDescription = key
+                transferTasks[key] = task
                 continuations[task.taskIdentifier] = continuation
                 task.resume()
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.session.getAllTasks { tasks in
-                    tasks.first(where: { $0.taskDescription == key })?.cancel()
-                }
+                guard let self, self.tasks[key]?.isCancelled == true else { return }
+                self.transferTasks[key]?.cancel()
             }
         }
     }
@@ -166,28 +213,55 @@ final class DownloadManager: NSObject, ObservableObject {
     private func load() {
         guard let data = try? Data(contentsOf: Self.manifestURL),
               let stored = try? JSONDecoder().decode([Record].self, from: data) else { return }
-        records = stored.filter { FileManager.default.fileExists(atPath: $0.fileURL.path) }
-        if records.count != stored.count { save() }
+        records = stored.filter {
+            !$0.fileName.isEmpty && !$0.fileName.contains("/") && $0.fileName != "." && $0.fileName != ".."
+                && FileManager.default.fileExists(atPath: $0.fileURL.path)
+        }
     }
 
-    private func save() {
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        try? data.write(to: Self.manifestURL, options: .atomic)
+    private func save(_ records: [Record]) throws {
+        let data = try JSONEncoder().encode(records)
+        try data.write(to: Self.manifestURL, options: .atomic)
     }
 
-    private static func fileExtension(for url: URL) -> String {
-        let ext = url.pathExtension.lowercased()
-        return ["mp3", "m4a", "flac", "wav", "aac", "ogg", "opus"].contains(ext) ? ext : "m4a"
+    nonisolated static func validate(response: URLResponse, bytes: Int64) throws {
+        guard let http = response as? HTTPURLResponse else { throw DownloadError.invalidAudio }
+        guard http.statusCode == 200 else { throw DownloadError.http(http.statusCode) }
+        guard bytes > 0 else { throw DownloadError.invalidAudio }
+        guard bytes <= maximumFileSize else { throw DownloadError.fileTooLarge }
+        let mime = http.mimeType?.lowercased() ?? ""
+        guard !mime.hasPrefix("text/"), !mime.contains("json"), !mime.contains("mpegurl") else {
+            throw DownloadError.invalidAudio
+        }
+    }
+
+    nonisolated static func fileExtension(for response: URLResponse, fallback: URL) -> String {
+        switch response.mimeType?.lowercased() {
+        case "audio/mp4", "audio/x-m4a", "video/mp4": return "m4a"
+        case "audio/mpeg", "audio/mp3": return "mp3"
+        case "audio/flac", "audio/x-flac": return "flac"
+        case "audio/wav", "audio/x-wav", "audio/vnd.wave": return "wav"
+        case "audio/aac": return "aac"
+        case "audio/ogg", "application/ogg": return "ogg"
+        default:
+            let supported = ["mp3", "m4a", "flac", "wav", "aac", "ogg", "opus", "mp4", "caf"]
+            return [response.url, fallback].compactMap { $0?.pathExtension.lowercased() }
+                .first(where: supported.contains) ?? "m4a"
+        }
     }
 
     private enum DownloadError: LocalizedError {
         case http(Int)
         case temporaryFile
+        case invalidAudio
+        case fileTooLarge
 
         var errorDescription: String? {
             switch self {
-            case .http(let status): return "服务器返回 HTTP \(status)"
+            case .http(let status): return "下载服务器返回 HTTP \(status)"
             case .temporaryFile: return "无法保存下载文件"
+            case .invalidAudio: return "音源未返回可离线播放的完整音频"
+            case .fileTooLarge: return "歌曲文件超过 400 MB"
             }
         }
     }
@@ -198,11 +272,19 @@ extension DownloadManager: URLSessionDownloadDelegate {
                                 didWriteData bytesWritten: Int64,
                                 totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard let key = downloadTask.taskDescription else { return }
+        if totalBytesWritten > Self.maximumFileSize || totalBytesExpectedToWrite > Self.maximumFileSize {
+            downloadTask.cancel()
+            Task { @MainActor [weak self] in
+                self?.continuations.removeValue(forKey: downloadTask.taskIdentifier)?.resume(throwing: DownloadError.fileTooLarge)
+            }
+            return
+        }
         let fraction = totalBytesExpectedToWrite > 0
             ? min(max(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite), 0), 1)
             : nil
         Task { @MainActor [weak self] in
-            guard let self, var item = self.activeDownloads[key] else { return }
+            guard let self, self.transferTasks[key] === downloadTask,
+                  var item = self.activeDownloads[key] else { return }
             item.fraction = fraction
             self.activeDownloads[key] = item
         }
@@ -219,7 +301,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
             return true
         }()) ?? false
         Task { @MainActor [weak self] in
-            guard let self, let continuation = self.continuations.removeValue(forKey: downloadTask.taskIdentifier) else { return }
+            guard let self, let continuation = self.continuations.removeValue(forKey: downloadTask.taskIdentifier) else {
+                if moved { try? FileManager.default.removeItem(at: destination) }
+                return
+            }
             if moved {
                 let response = downloadTask.response ?? URLResponse(
                     url: downloadTask.currentRequest?.url ?? URL(string: "about:blank")!,
@@ -229,6 +314,19 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 continuation.resume(throwing: DownloadError.temporaryFile)
             }
         }
+    }
+
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
+                                willPerformHTTPRedirection response: HTTPURLResponse,
+                                newRequest request: URLRequest,
+                                completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        guard let url = request.url, let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), url.host?.isEmpty == false,
+              url.user == nil, url.password == nil else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,

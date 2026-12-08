@@ -323,6 +323,9 @@ struct TrackRow: View {
         Button("收藏到歌单…") {
             showAddToPlaylist = true
         }
+        #if os(iOS)
+        TrackDownloadAction(track: track)
+        #endif
         if onRemoved != nil {
             Button("从本地歌单中删除", role: .destructive) {
                 onRemoved?()

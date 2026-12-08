@@ -697,6 +697,42 @@ final class KumoneIOSUITests: XCTestCase {
     }
 
     @MainActor
+    func testLandscapeArtworkLyricsSelectionAndDownloadsEntry() {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchArguments = ["-imusic-ui-testing", "-imusic-ui-player-fixture"]
+        app.launch()
+        app.tabBars.buttons["资料库"].tap()
+        let downloads = app.descendants(matching: .any)["libraryDownloads"].firstMatch
+        XCTAssertTrue(downloads.waitForExistence(timeout: 10))
+        downloads.tap()
+        XCTAssertTrue(app.staticTexts["尚无下载"].waitForExistence(timeout: 5))
+
+        let miniPlayer = app.buttons["miniPlayerOpenNowPlaying"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 10))
+        miniPlayer.tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let artwork = app.descendants(matching: .any)["nowPlayingArtworkImage"].firstMatch
+        XCTAssertTrue(artwork.waitForExistence(timeout: 10))
+        let lyricsButton = app.buttons["showSynchronizedLyrics"].firstMatch
+        lyricsButton.tap()
+        let scroll = app.scrollViews["synchronizedLyricsScrollView"].firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        XCTAssertTrue(artwork.exists)
+        XCTAssertLessThan(artwork.frame.maxX, scroll.frame.minX)
+        let nextLine = app.descendants(matching: .any)["synchronizedLyric-4"].firstMatch
+        XCTAssertTrue(nextLine.waitForExistence(timeout: 5))
+        nextLine.tap()
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in nextLine.isSelected }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "iMusic-landscape-lyrics-selection"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
     func testSongPageGrabberDismissesWithoutLyricsScroll() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()

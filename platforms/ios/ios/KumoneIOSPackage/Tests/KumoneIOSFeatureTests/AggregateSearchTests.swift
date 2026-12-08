@@ -23,7 +23,7 @@ private actor CatalogueFixture {
         if provider == .wy, attempts[provider] == 1 {
             throw URLError(.notConnectedToInternet)
         }
-        guard provider != .kw else { return [] }
+        guard provider != .kw, provider != .sd else { return [] }
         let id = provider == .tx ? 1 : (provider == .kg ? 2 : 3)
         return [Track(id: id, name: "Song \(id)", artists: [ArtistRef(id: 1, name: "Artist")],
                       album: AlbumRef(id: 1, name: "Album", picUrl: nil),
@@ -52,7 +52,7 @@ private actor CatalogueFixture {
 
     await model.load(tab: .songs, force: true)
     let calls = await fixture.calls()
-    #expect(calls == [.tx: 1, .wy: 2, .kw: 1, .kg: 1])
+    #expect(calls == [.tx: 1, .wy: 2, .kw: 1, .kg: 1, .sd: 1])
     #expect(model.songs.map(\.id) == [1, 2, 3])
     #expect(model.failedProviderCount == 0)
 }

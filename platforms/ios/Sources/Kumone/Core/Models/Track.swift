@@ -166,9 +166,9 @@ struct Track: Codable, Hashable, Identifiable, Sendable {
             ?? sourceMetadata["source"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let rawSource, !rawSource.isEmpty else {
             var copy = self
-            copy.source = "wy"
+            copy.source = sourceMetadata["qishuiTrackID"] == nil ? "wy" : "sd"
             var metadata = sourceMetadata
-            metadata["songmid"] = metadata["songmid"] ?? String(id)
+            metadata["songmid"] = metadata["songmid"] ?? metadata["qishuiTrackID"] ?? String(id)
             copy.sourceMetadata = metadata
             return copy
         }
@@ -186,7 +186,9 @@ struct Track: Codable, Hashable, Identifiable, Sendable {
         copy.source = normalized
         var metadata = sourceMetadata
         switch normalized {
-        case "wy", "kw", "tx", "mg", "sd":
+        case "sd":
+            metadata["songmid"] = metadata["songmid"] ?? metadata["qishuiTrackID"] ?? String(id)
+        case "wy", "kw", "tx", "mg":
             metadata["songmid"] = metadata["songmid"] ?? String(id)
         default: break
         }

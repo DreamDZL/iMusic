@@ -1,0 +1,26 @@
+#if os(iOS)
+import Foundation
+import XCTest
+@testable import KumoneCore
+
+final class DownloadResponseTests: XCTestCase {
+    private let url = URL(string: "https://fixture.invalid/track")!
+
+    func testAcceptsCompleteAudioAndUsesServerFormat() throws {
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200,
+            httpVersion: nil, headerFields: ["Content-Type": "audio/flac"]))
+        try DownloadManager.validate(response: response, bytes: 4096)
+        XCTAssertEqual(DownloadManager.fileExtension(for: response, fallback: url), "flac")
+    }
+
+    func testRejectsPartialErrorAndOversizedDownloads() throws {
+        for (status, mime, size) in [(206, "audio/mp4", 4096), (200, "application/json", 4096),
+                                     (200, "audio/mpeg", Int(DownloadManager.maximumFileSize) + 1),
+                                     (200, "audio/mpeg", 0)] {
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status,
+                httpVersion: nil, headerFields: ["Content-Type": mime]))
+            XCTAssertThrowsError(try DownloadManager.validate(response: response, bytes: Int64(size)))
+        }
+    }
+}
+#endif

@@ -7,6 +7,16 @@ final class NowPlayingPresentationMetricsTests: XCTestCase {
     private let playerFixture = "-imusic-ui-player-fixture"
     private let extendedLyricsControls = "-imusic-ui-extended-lyrics-controls"
 
+    func testLandscapeKeepsArtworkSquareAndReservesTheWiderControlColumn() {
+        for size in [CGSize(width: 610, height: 280), CGSize(width: 820, height: 380)] {
+            let layout = NowPlayingPresentationMetrics.landscape(size: size)
+            let controls = size.width - layout.horizontalInset * 2 - layout.columnSpacing - layout.artwork
+            XCTAssertGreaterThan(layout.artwork, 200)
+            XCTAssertGreaterThan(controls, layout.artwork)
+            XCTAssertLessThanOrEqual(layout.artwork + layout.topInset + 8, size.height)
+        }
+    }
+
     func testLyricsControlsAutoHideDefaultTimingIsThreeSeconds() {
         XCTAssertEqual(
             NowPlayingPresentationMetrics.lyricsControlsAutoHideDelay,
