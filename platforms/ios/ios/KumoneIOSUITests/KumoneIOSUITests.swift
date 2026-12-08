@@ -713,8 +713,17 @@ final class KumoneIOSUITests: XCTestCase {
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 10))
         miniPlayer.tap()
         XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.frame.width > window.frame.height
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 8), .completed)
         let artwork = app.descendants(matching: .any)["nowPlayingArtworkImage"].firstMatch
         XCTAssertTrue(artwork.waitForExistence(timeout: 10))
+        let songScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        songScreenshot.name = "iMusic-landscape-song"
+        songScreenshot.lifetime = .keepAlways
+        add(songScreenshot)
         let lyricsButton = app.buttons["showSynchronizedLyrics"].firstMatch
         lyricsButton.tap()
         let scroll = app.scrollViews["synchronizedLyricsScrollView"].firstMatch
@@ -726,7 +735,7 @@ final class KumoneIOSUITests: XCTestCase {
         nextLine.tap()
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in nextLine.isSelected }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "iMusic-landscape-lyrics-selection"
         screenshot.lifetime = .keepAlways
         add(screenshot)
