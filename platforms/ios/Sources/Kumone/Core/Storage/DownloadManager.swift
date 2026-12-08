@@ -124,6 +124,10 @@ final class DownloadManager: NSObject, ObservableObject {
                     guard try await asset.load(.isPlayable), !audioTracks.isEmpty else {
                         throw DownloadError.invalidAudio
                     }
+                    let length = try await asset.load(.duration).seconds
+                    guard Self.isCompleteAudio(length: length, expected: normalized.duration) else {
+                        throw DownloadError.invalidAudio
+                    }
                     try Task.checkCancellation()
                     let item = Record(id: key, track: normalized, quality: resolved.quality,
                                       qualityVerified: resolved.qualityIsVerified,
@@ -233,6 +237,11 @@ final class DownloadManager: NSObject, ObservableObject {
         guard !mime.hasPrefix("text/"), !mime.contains("json"), !mime.contains("mpegurl") else {
             throw DownloadError.invalidAudio
         }
+    }
+
+    nonisolated static func isCompleteAudio(length: TimeInterval, expected: TimeInterval) -> Bool {
+        guard length.isFinite, length > 0 else { return false }
+        return expected <= 0 || length >= expected - max(10, expected * 0.2)
     }
 
     nonisolated static func fileExtension(for response: URLResponse, fallback: URL) -> String {

@@ -22,7 +22,7 @@ actor QishuiSearch {
             let config = URLSessionConfiguration.ephemeral
             config.timeoutIntervalForRequest = 20
             config.timeoutIntervalForResource = 30
-            self.session = URLSession(configuration: config)
+            self.session = URLSession(configuration: config, delegate: CatalogueSessionDelegate(), delegateQueue: nil)
         }
     }
 
@@ -275,5 +275,14 @@ actor QishuiSearch {
             return (lrc.joined(separator: "\n"), verbatim.joined(separator: "\n"))
         default: return nil
         }
+    }
+}
+
+private final class CatalogueSessionDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

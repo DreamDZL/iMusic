@@ -384,7 +384,8 @@ struct ExploreView: View {
     /// in the style of the system "New" tab: eyebrow, title and subtitle
     /// above a wide artwork card. The next card peeks in to signal swiping.
     private func featuredCarousel(_ playlists: [LXPlaylistSummary]) -> some View {
-        let cardWidth = max(240, (exploreWidth - Theme.Layout.contentInset * 2) * 0.92)
+        let availableWidth = exploreWidth - Theme.Layout.contentInset * 2
+        let cardWidth = exploreWidth >= 600 ? (availableWidth - 24) / 2 : max(240, availableWidth * 0.92)
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(playlists) { playlist in
@@ -450,7 +451,7 @@ struct ExploreView: View {
             .padding(.horizontal, Theme.Layout.contentInset)
 
             LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: exploreWidth >= 600 ? 4 : 2),
                 spacing: 12
             ) {
                 ForEach(Array(visible.enumerated()), id: \.element) { index, category in

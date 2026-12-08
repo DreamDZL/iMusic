@@ -1984,7 +1984,8 @@ struct NowPlayingView: View {
                 rubySize: lyricFontSize * 0.86,
                 uniformWeight: true,
                 inactiveScale: 1,
-                inactiveBlur: 0
+                inactiveBlur: 0,
+                showsWordProgress: !reduceMotion && !selected && !isUserScrolling
             )
             // The sung line's translation reads in near-white like the system
             // player's secondary lyric line; inactive ones stay muted.
@@ -2044,8 +2045,7 @@ private final class LyricLineFrameStore {
 }
 
 
-/// Renders one complete timed lyric line. Word-level karaoke highlighting is
-/// intentionally disabled throughout the player.
+/// Renders a complete lyric line and preserves the provider’s word timings.
 struct LyricMainText: View {
     let line: LyricLine
     let isActive: Bool
@@ -2057,6 +2057,7 @@ struct LyricMainText: View {
     var uniformWeight = false
     var inactiveScale: CGFloat = 0.94
     var inactiveBlur: CGFloat = 0.35
+    var showsWordProgress = false
 
     @EnvironmentObject private var settings: SettingsManager
 
@@ -2076,6 +2077,9 @@ struct LyricMainText: View {
                 color: .white.opacity(isActive ? 1 : inactiveOpacity)
             )
             .frame(maxWidth: .infinity, alignment: .leading)
+            } else if showsWordProgress, isActive, let words = line.words, !words.isEmpty,
+                      words.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines) == line.text {
+                ActiveTimedLyric(words: words, font: font)
             } else {
                 Text(line.text.isEmpty ? "♪" : line.text)
                     .font(font)
@@ -2093,6 +2097,29 @@ struct LyricMainText: View {
         // can still cost a render pass.
         .blur(radius: isActive || inactiveBlur == 0 ? 0 : inactiveBlur, opaque: false)
         .animation(.spring(response: 0.36, dampingFraction: 0.86), value: isActive)
+    }
+}
+
+private struct ActiveTimedLyric: View {
+    let words: [LyricWord]
+    let font: Font
+
+    @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var settings: SettingsManager
+    @ObservedObject private var budget = RenderingBudget.shared
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: budget.minimumAnimationInterval,
+                                paused: !player.isPlaying || !budget.isSceneActive)) { _ in
+            let position = player.livePlaybackTime + settings.lyricsOffset
+            words.reduce(Text(verbatim: "")) { text, word in
+                let alpha = 0.5 + 0.5 * word.progress(at: position)
+                let run = Text(verbatim: word.text).foregroundColor(.white.opacity(alpha))
+                return Text("\(text)\(run)")
+            }
+            .font(font)
+            .minimumScaleFactor(0.72)
+        }
     }
 }
 

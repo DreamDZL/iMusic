@@ -612,6 +612,10 @@ struct HomeView: View {
     /// Portrait "Top Picks" cards: about 62% of the page width so the next
     /// card peeks in, 3:4 ratio, eyebrow label above each card.
     private var featureCardSize: CGSize {
+        if shelfWidth >= 600 {
+            let width = min(200, (shelfWidth - Theme.Layout.contentInset * 2 - 24) / 3)
+            return CGSize(width: width, height: width)
+        }
         let width = min(260, max(200, (shelfWidth - Theme.Layout.contentInset * 2) * 0.66))
         return CGSize(width: width, height: (width * 4 / 3).rounded())
     }
