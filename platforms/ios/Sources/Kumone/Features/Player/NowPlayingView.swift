@@ -2105,13 +2105,12 @@ private struct ActiveTimedLyric: View {
     let font: Font
 
     @EnvironmentObject private var player: PlayerService
-    @EnvironmentObject private var settings: SettingsManager
     @ObservedObject private var budget = RenderingBudget.shared
 
     var body: some View {
         TimelineView(.animation(minimumInterval: budget.minimumAnimationInterval,
                                 paused: !player.isPlaying || !budget.isSceneActive)) { _ in
-            let position = player.livePlaybackTime + settings.lyricsOffset
+            let position = player.livePlaybackTime + PlayerService.lyricLeadTime
             words.reduce(Text(verbatim: "")) { text, word in
                 let alpha = 0.5 + 0.5 * word.progress(at: position)
                 let run = Text(verbatim: word.text).foregroundColor(.white.opacity(alpha))
