@@ -3,6 +3,18 @@ import XCTest
 
 @MainActor
 final class LXSourceExportTests: XCTestCase {
+    func testUpdatingAHeaderScriptKeepsTheInstalledIdentity() throws {
+        let store = LXSourceStore.shared
+        let old = try store.decodeSourceData(Data("// @name Original\n// @version 1\nmodule.exports = { async musicUrl() {} }".utf8), suggestedName: "LX")
+        let new = try store.decodeSourceData(Data("// @name Renamed\n// @version 2\nmodule.exports = { async musicUrl() {} }".utf8),
+                                            suggestedName: "LX", sourceURL: "https://example.com/source.js")
+        let updated = LXSourceStore.updatedSource(old, using: new)
+        XCTAssertEqual(updated.id, old.id)
+        XCTAssertEqual(updated.name, "Renamed")
+        XCTAssertEqual(updated.version, "2")
+        XCTAssertEqual(updated.sourceURL, "https://example.com/source.js")
+    }
+
     func testExportEncodesCompleteReimportableSourceDescriptor() throws {
         let source = LXSourceStore.Source(
             id: "source-export-test",

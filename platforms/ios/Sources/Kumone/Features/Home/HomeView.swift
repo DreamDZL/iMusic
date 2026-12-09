@@ -693,6 +693,9 @@ struct HomeView: View {
     }
 
     private func startHeartbeatMode() {
+        #if os(iOS)
+        Task { await player.playNeteaseHeartbeat() }
+        #else
         guard let likedList = account.likedSongsPlaylist else { return }
         Task {
             guard let seed = account.likedTrackIDs.randomElement() else {
@@ -712,6 +715,7 @@ struct HomeView: View {
                 ToastCenter.shared.show(error.localizedDescription)
             }
         }
+        #endif
     }
 
     // MARK: - Cards
@@ -870,7 +874,7 @@ struct FeatureCard: View {
     @ViewBuilder
     private var background: some View {
         if let coverURL {
-            CachedAsyncImage(url: coverURL)
+            CachedAsyncImage(url: coverURL, preservesArtwork: true)
                 .frame(width: size.width, height: size.height)
                 .clipped()
         } else {
@@ -900,7 +904,6 @@ struct CoverCardBody: View {
     var subtitle: String?
     var playCount: Int = 0
     var size: CGFloat = Theme.Layout.cardSize
-    var customArtwork: (() -> AnyView)? = nil
     var onPlay: (() -> Void)?
 
     @State private var isHovering = false
@@ -959,10 +962,6 @@ struct CoverCardBody: View {
 
     @ViewBuilder
     private var cover: some View {
-        if let customArtwork {
-            customArtwork()
-        } else {
-            CachedAsyncImage(url: coverURL)
-        }
+        CachedAsyncImage(url: coverURL, preservesArtwork: true)
     }
 }

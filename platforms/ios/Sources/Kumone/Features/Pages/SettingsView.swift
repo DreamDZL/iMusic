@@ -24,7 +24,6 @@ struct SettingsView: View {
     var body: some View {
         Form {
             SettingsDisclosureSection("音源与音质", isExpanded: sectionBinding("audio")) {
-                Label("第三方音源", systemImage: "waveform")
                 Text("播放仅使用已导入并启用的第三方音源。网易云与 QQ 登录只用于账号资料和歌单同步。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -99,9 +98,9 @@ struct SettingsView: View {
             }
 
 #if os(iOS)
-            SettingsDisclosureSection("LX 音源", isExpanded: sectionBinding("sources")) {
+            SettingsDisclosureSection("第三方音源", isExpanded: sectionBinding("sources")) {
                 sourceManagerRow
-                Text("音源管理是独立页面：可导入文件或在线链接、切换当前音源，并测试 musicUrl 接口。")
+                Text("音源管理是独立页面：可导入、更新或测试 LX 音源。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

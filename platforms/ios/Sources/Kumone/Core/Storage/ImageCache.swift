@@ -66,15 +66,17 @@ actor ImageCache {
 struct CachedAsyncImage<Placeholder: View>: View {
     let url: URL?
     var animated: Bool = true
+    let preservesArtwork: Bool
     @ViewBuilder var placeholder: () -> Placeholder
 
     @State private var image: PlatformImage?
     @State private var loadedURL: URL?
 
-    init(url: URL?, animated: Bool = true,
+    init(url: URL?, animated: Bool = true, preservesArtwork: Bool = false,
          @ViewBuilder placeholder: @escaping () -> Placeholder) {
         self.url = url
         self.animated = animated
+        self.preservesArtwork = preservesArtwork
         self.placeholder = placeholder
         // Seed from the in-memory cache so a re-created view (for example the
         // iOS 26 tab accessory after a tab switch) shows artwork immediately.
@@ -87,10 +89,25 @@ struct CachedAsyncImage<Placeholder: View>: View {
         ZStack {
             placeholder()
             if let image {
-                Image(platformImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .transition(animated ? .opacity.animation(.easeIn(duration: 0.22)) : .identity)
+                Group {
+                    if preservesArtwork {
+                        GeometryReader { geometry in
+                            let size = geometry.size
+                            ZStack {
+                                Image(platformImage: image).resizable().scaledToFill()
+                                    .frame(width: size.width, height: size.height)
+                                    .blur(radius: 24, opaque: true)
+                                    .overlay(.black.opacity(0.18))
+                                Image(platformImage: image).resizable().scaledToFit()
+                                    .frame(width: size.width, height: size.height)
+                            }
+                            .clipped()
+                        }
+                    } else {
+                        Image(platformImage: image).resizable().scaledToFill()
+                    }
+                }
+                .transition(animated ? .opacity.animation(.easeIn(duration: 0.22)) : .identity)
             }
         }
         .task(id: url) {
@@ -117,8 +134,8 @@ struct CachedAsyncImage<Placeholder: View>: View {
 
 extension CachedAsyncImage where Placeholder == AnyView {
     /// Default placeholder: a quiet neutral fill with a music note.
-    init(url: URL?, animated: Bool = true) {
-        self.init(url: url, animated: animated) {
+    init(url: URL?, animated: Bool = true, preservesArtwork: Bool = false) {
+        self.init(url: url, animated: animated, preservesArtwork: preservesArtwork) {
             AnyView(
                 ZStack {
                     Rectangle().fill(.quaternary.opacity(0.5))

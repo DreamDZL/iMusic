@@ -41,11 +41,11 @@ struct DailySongsView: View {
             }
         }
         .navigationTitle("每日推荐")
-        .task(id: account.isLoggedIn) {
-            if tracks.isEmpty {
-                await load()
-            }
+        .task(id: account.profile?.userId) {
+            tracks = []
+            await load()
         }
+        .refreshable { await load() }
     }
 
     private var header: some View {
@@ -128,6 +128,7 @@ struct DailySongsView: View {
             errorMessage = String(localized: "登录后才能查看每日推荐")
             return
         }
+        let owner = account.profile?.userId
         isLoading = true
         errorMessage = nil
         do {
@@ -136,10 +137,12 @@ struct DailySongsView: View {
             // track with the same normalized source metadata as the home
             // NetEase feed so the row, quality picker, lyrics fallback and
             // player all see one consistent Track shape.
-            tracks = try await NeteaseAPI.dailyRecommendSongs()
-                .map { $0.normalizedForLXPlayback() }
+            let result = try await NeteaseAPI.dailyRecommendSongs()
+            guard !Task.isCancelled, account.profile?.userId == owner else { return }
+            tracks = result.map { $0.normalizedForLXPlayback() }
             isLoading = false
         } catch {
+            guard !Task.isCancelled, account.profile?.userId == owner else { return }
             isLoading = false
             errorMessage = error.localizedDescription
         }

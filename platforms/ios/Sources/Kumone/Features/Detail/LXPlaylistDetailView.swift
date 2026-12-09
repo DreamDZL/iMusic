@@ -102,17 +102,6 @@ struct LXPlaylistDetailView: View {
         }
         .navigationTitle(model.detail?.name ?? "歌单")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if let detail = model.detail, !detail.tracks.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        PlaylistDownloadAction(title: detail.name, tracks: detail.tracks, isComplete: detail.isTrackListComplete)
-                    } label: {
-                        Label("下载选项", systemImage: "arrow.down.circle")
-                    }
-                }
-            }
-        }
         .task(id: "\(source.rawValue)|\(playlistID)") {
             await model.load(source: source, playlistID: playlistID)
         }
@@ -133,10 +122,14 @@ struct LXPlaylistDetailView: View {
                 detail: [detail.source.displayName, trackCountDescription(detail)].joined(separator: " · "),
                 description: detail.description,
                 playDisabled: detail.tracks.isEmpty,
-                onPlay: { player.play(tracks: detail.tracks, source: .none, context: .recents) },
+                onDownload: {
+                    DownloadManager.shared.downloadBatch(detail.tracks, id: "\(detail.source.rawValue):\(detail.id)", title: detail.name, coverURL: detail.coverURL)
+                },
+                downloadLabel: detail.isTrackListComplete ? "下载整个歌单" : "下载已加载歌曲",
+                onPlay: { player.play(tracks: detail.tracks, source: .none, context: .recents, shuffle: false) },
                 onShuffle: { player.playShuffled(tracks: detail.tracks, source: .none, context: .recents) }
             ) {
-                CachedAsyncImage(url: detail.coverURL?.resizedImageURL(600))
+                CachedAsyncImage(url: detail.coverURL?.resizedImageURL(840), preservesArtwork: true)
             } actions: {
                 catalogSaveButton(detail)
                     .controlSize(.regular)

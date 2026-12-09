@@ -155,17 +155,6 @@ struct PlaylistDetailView: View {
         .navigationTitle(model.detail?.name ?? String(localized: "歌单"))
         #else
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if let detail = model.detail, !model.tracks.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        PlaylistDownloadAction(title: detail.name, tracks: model.tracks, isComplete: model.hasCompleteTracks)
-                    } label: {
-                        Label("下载选项", systemImage: "arrow.down.circle")
-                    }
-                }
-            }
-        }
         #endif
         .task(id: playlistID) {
             await model.load()
@@ -181,16 +170,22 @@ struct PlaylistDetailView: View {
             detail: "\(detail.trackCount) 首 · \(Formatters.playCount(detail.playCount)) 次播放",
             description: detail.description?.replacingOccurrences(of: "\n", with: " "),
             playDisabled: playable.isEmpty,
+            onDownload: {
+                #if os(iOS)
+                DownloadManager.shared.downloadBatch(model.tracks, id: "wy:\(detail.id)", title: detail.name, coverURL: detail.coverImgUrl)
+                #endif
+            },
+            downloadLabel: model.hasCompleteTracks ? "下载整个歌单" : "下载已加载歌曲",
             onPlay: {
                 player.play(tracks: playable, source: .playlist(playlistID),
-                            context: .playlist(id: playlistID, name: detail.name))
+                            context: .playlist(id: playlistID, name: detail.name), shuffle: false)
             },
             onShuffle: {
                 player.playShuffled(tracks: playable, source: .playlist(playlistID),
                                     context: .playlist(id: playlistID, name: detail.name))
             }
         ) {
-            CachedAsyncImage(url: detail.coverImgUrl?.resizedImageURL(600))
+            CachedAsyncImage(url: detail.coverImgUrl?.resizedImageURL(840), preservesArtwork: true)
         } actions: {
             HStack(spacing: 10) {
                 if isLikedList {
@@ -415,6 +410,9 @@ struct PlaylistDetailView: View {
     }
 
     private func startHeartbeat() {
+        #if os(iOS)
+        Task { await player.playNeteaseHeartbeat() }
+        #else
         Task {
             guard let seed = playable.randomElement() else { return }
             do {
@@ -429,6 +427,7 @@ struct PlaylistDetailView: View {
                 ToastCenter.shared.show(error.localizedDescription)
             }
         }
+        #endif
     }
 
     private func toggleSubscribe(_ detail: PlaylistDetail) {

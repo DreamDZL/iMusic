@@ -21,12 +21,24 @@ final class DownloadResponseTests: XCTestCase {
     }
 
     func testPlaylistProgressCountsExistingDownloadsFailuresAndCancellation() {
-        let batch = DownloadManager.Batch(title: "Playlist", keys: ["saved", "active", "failed", "cancelled"])
+        let batch = DownloadManager.Batch(id: "local:1", title: "Playlist", coverURL: nil,
+                                          trackKeys: ["saved", "active", "failed", "cancelled"])
         let progress = batch.progress(saved: ["saved", "outside"], active: ["active", "saved"], failed: ["failed", "active"])
         XCTAssertEqual(progress.completed, 1)
         XCTAssertEqual(progress.active, 1)
         XCTAssertEqual(progress.failed, 1)
         XCTAssertEqual(progress.incomplete, 1)
+    }
+
+    func testPlaylistMembershipRoundTripsInOrderAndKeepsSingleDownloads() throws {
+        let batch = DownloadManager.Batch(id: "local:1", title: "Playlist", coverURL: nil,
+                                          trackKeys: ["second", "first"])
+        let saved = DownloadManager.Collections(playlists: [batch], singles: ["second"])
+        let restored = try JSONDecoder().decode(DownloadManager.Collections.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(restored.playlists.first?.trackKeys, ["second", "first"])
+        XCTAssertTrue(restored.includesAsSingle("second", grouped: batch.keys))
+        XCTAssertFalse(restored.includesAsSingle("first", grouped: batch.keys))
+        XCTAssertTrue(restored.includesAsSingle("preexisting", grouped: batch.keys))
     }
 
     func testRejectsPartialErrorAndOversizedDownloads() throws {

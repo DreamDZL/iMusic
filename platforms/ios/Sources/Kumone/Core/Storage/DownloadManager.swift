@@ -27,18 +27,22 @@ final class DownloadManager: NSObject, ObservableObject {
         var isQueued = true
     }
 
-    struct Batch: Identifiable {
-        let id = UUID()
+    struct Batch: Codable, Identifiable {
+        let id: String
         let title: String
-        let keys: Set<String>
+        let coverURL: String?
+        let trackKeys: [String]
+        var keys: Set<String> { Set(trackKeys) }
 
         func progress(saved: Set<String>, active: Set<String>, failed: Set<String>)
             -> (completed: Int, active: Int, failed: Int, incomplete: Int) {
-            let completed = keys.intersection(saved)
-            let pending = keys.subtracting(completed).intersection(active)
-            let failures = keys.subtracting(completed).subtracting(pending).intersection(failed)
+            let membership = keys
+            let completed = membership.intersection(saved)
+            let remaining = membership.subtracting(completed)
+            let pending = remaining.intersection(active)
+            let failures = remaining.subtracting(pending).intersection(failed)
             return (completed.count, pending.count, failures.count,
-                    keys.count - completed.count - pending.count - failures.count)
+                    membership.count - completed.count - pending.count - failures.count)
         }
     }
 
@@ -47,6 +51,15 @@ final class DownloadManager: NSObject, ObservableObject {
         let track: Track
         let quality: AudioQuality
         let message: String
+    }
+
+    struct Collections: Codable {
+        var playlists: [Batch]
+        var singles: Set<String>
+
+        func includesAsSingle(_ id: String, grouped: Set<String>) -> Bool {
+            singles.contains(id) || !grouped.contains(id)
+        }
     }
 
     static let shared = DownloadManager()
@@ -58,6 +71,13 @@ final class DownloadManager: NSObject, ObservableObject {
     @Published private(set) var failedDownloads: [String: FailedDownload] = [:]
 
     @Published private(set) var batches: [Batch] = []
+    @Published private(set) var singleKeys: Set<String> = []
+
+    var singleRecords: [Record] {
+        let collections = Collections(playlists: batches, singles: singleKeys)
+        let grouped = Set(batches.flatMap(\.trackKeys))
+        return records.filter { collections.includesAsSingle($0.id, grouped: grouped) }
+    }
 
     private var pendingKeys: [String] = []
     private static let simultaneousDownloads = 3
@@ -84,11 +104,23 @@ final class DownloadManager: NSObject, ObservableObject {
         applicationDirectory.appendingPathComponent("downloads.json")
     }
 
+    private nonisolated static var collectionsURL: URL {
+        applicationDirectory.appendingPathComponent("download-collections.json")
+    }
+
     private override init() {
         super.init()
         try? FileManager.default.createDirectory(at: Self.downloadDirectory,
                                                  withIntermediateDirectories: true)
         load()
+        if let data = try? Data(contentsOf: Self.collectionsURL),
+           let collections = try? JSONDecoder().decode(Collections.self, from: data) {
+            batches = collections.playlists.filter { !$0.trackKeys.isEmpty }
+            singleKeys = collections.singles
+        } else {
+            // Downloads from builds without collection metadata remain in Singles.
+            singleKeys = Set(records.map(\.id))
+        }
     }
 
     func record(for track: Track) -> Record? {
@@ -102,12 +134,21 @@ final class DownloadManager: NSObject, ObservableObject {
 
     func download(_ track: Track, quality: AudioQuality? = nil) {
         let normalized = track.normalizedForLXPlayback()
-        let key = normalized.playbackKey
-        guard record(for: normalized) == nil else {
+        let keys = singleKeys.union([normalized.playbackKey])
+        guard saveCollections(batches, singles: keys) else { return }
+        queueTrack(normalized, quality: quality ?? SettingsManager.shared.audioQuality)
+    }
+
+    func retry(_ item: FailedDownload) {
+        queueTrack(item.track, quality: item.quality)
+    }
+
+    private func queueTrack(_ track: Track, quality: AudioQuality) {
+        guard record(for: track) == nil else {
             ToastCenter.shared.show("歌曲已经下载")
             return
         }
-        guard enqueue(normalized, quality: quality ?? SettingsManager.shared.audioQuality) else { return }
+        guard enqueue(track, quality: quality) else { return }
         ToastCenter.shared.show("已加入下载队列")
         startPendingDownloads()
     }
@@ -201,29 +242,47 @@ final class DownloadManager: NSObject, ObservableObject {
         tasks[key] = task
     }
 
-    func downloadBatch(_ tracks: [Track], title: String) {
+    func downloadBatch(_ tracks: [Track], id: String, title: String, coverURL: String?) {
         let tracks = tracks.map { $0.normalizedForLXPlayback() }
-        let keys = Set(tracks.map(\.playbackKey))
-        let saved = Set(records.filter { FileManager.default.fileExists(atPath: $0.fileURL.path) }.map(\.id))
-        guard !keys.isEmpty else { return }
-        guard !keys.isSubset(of: saved) else {
-            ToastCenter.shared.show("歌单歌曲已下载")
-            return
+        var seen = Set<String>()
+        let trackKeys = tracks.map(\.playbackKey).filter { seen.insert($0).inserted }
+        guard !trackKeys.isEmpty else { return }
+        var updated = batches
+        let batch = Batch(id: id, title: title, coverURL: coverURL, trackKeys: trackKeys)
+        if let index = updated.firstIndex(where: { $0.id == id }) {
+            updated[index] = batch
+        } else {
+            updated.insert(batch, at: 0)
         }
 
-        if !batches.contains(where: { $0.keys == keys }) {
-            batches.append(Batch(title: title, keys: keys))
-        }
+        guard saveCollections(updated, singles: singleKeys) else { return }
+
+        let saved = Set(records.filter { FileManager.default.fileExists(atPath: $0.fileURL.path) }.map(\.id))
         let quality = SettingsManager.shared.audioQuality
         for track in tracks where !saved.contains(track.playbackKey) {
             enqueue(track, quality: quality, showsResultToast: false)
         }
-        ToastCenter.shared.show("已加入歌单下载队列")
+        ToastCenter.shared.show(batch.keys.isSubset(of: saved) ? "歌单已可离线播放" : "已加入歌单下载队列")
         startPendingDownloads()
     }
 
-    func dismissBatch(_ batch: Batch) {
-        batches.removeAll { $0.id == batch.id }
+    func records(for batch: Batch) -> [Record] {
+        var byKey: [String: Record] = [:]
+        for record in records { byKey[record.id] = record }
+        return batch.trackKeys.compactMap { byKey[$0] }
+    }
+
+    private func saveCollections(_ playlists: [Batch], singles: Set<String>) -> Bool {
+        do {
+            let data = try JSONEncoder().encode(Collections(playlists: playlists, singles: singles))
+            try data.write(to: Self.collectionsURL, options: .atomic)
+            batches = playlists
+            singleKeys = singles
+            return true
+        } catch {
+            ToastCenter.shared.show("无法保存下载列表，请检查可用空间")
+            return false
+        }
     }
 
     func availableQualities(for track: Track) async -> [AudioQuality] {

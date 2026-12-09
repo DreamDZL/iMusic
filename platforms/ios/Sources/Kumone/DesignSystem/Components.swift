@@ -152,6 +152,8 @@ struct CollectionHeader<Artwork: View, Actions: View>: View {
     var detail: String?
     var description: String?
     var playDisabled = false
+    var onDownload: (() -> Void)?
+    var downloadLabel: LocalizedStringKey = "下载整个歌单"
     let onPlay: () -> Void
     let onShuffle: () -> Void
     @ViewBuilder var artwork: () -> Artwork
@@ -196,20 +198,35 @@ struct CollectionHeader<Artwork: View, Actions: View>: View {
                     .padding(.top, 4)
             }
 
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
+                Button(action: onShuffle) {
+                    Image(systemName: "shuffle").frame(width: 42, height: 34)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .accessibilityLabel("随机播放")
+                .accessibilityIdentifier("playlistShuffle")
+
                 Button(action: onPlay) {
                     Label("播放", systemImage: "play.fill")
                         .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 34)
                 }
-                Button(action: onShuffle) {
-                    Label("随机播放", systemImage: "shuffle")
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 34)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .accessibilityLabel("顺序播放")
+                .accessibilityIdentifier("playlistPlay")
+
+                if let onDownload {
+                    Button(action: onDownload) {
+                        Image(systemName: "arrow.down").frame(width: 42, height: 34)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .accessibilityLabel(downloadLabel)
+                    .accessibilityIdentifier("downloadPlaylist")
                 }
             }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
             .controlSize(.large)
             .tint(Theme.accent)
             .disabled(playDisabled)
@@ -247,13 +264,14 @@ extension CollectionHeader where Actions == EmptyView {
         detail: String? = nil,
         description: String? = nil,
         playDisabled: Bool = false,
+        onDownload: (() -> Void)? = nil,
         onPlay: @escaping () -> Void,
         onShuffle: @escaping () -> Void,
         @ViewBuilder artwork: @escaping () -> Artwork
     ) {
         self.init(
             title: title, curator: curator, detail: detail, description: description,
-            playDisabled: playDisabled, onPlay: onPlay, onShuffle: onShuffle,
+            playDisabled: playDisabled, onDownload: onDownload, onPlay: onPlay, onShuffle: onShuffle,
             artwork: artwork, actions: { EmptyView() }
         )
     }

@@ -13,6 +13,16 @@ import Testing
     #expect(playback.qualifiesForSync(trackDuration: 180))
 }
 @Suite struct ListeningSyncTests {
+    #if os(iOS)
+    @Test func heartbeatPrefersCurrentAndRecentNeteaseFavorites() {
+        let current = makeTrack(21, source: "tx")
+        let recent = [makeTrack(21, source: "kg"), makeTrack(22), makeTrack(23)]
+        #expect(PlayerService.heartbeatSeed(current: current, recent: recent, likedIDs: [21, 23]) == 23)
+        #expect(PlayerService.heartbeatSeed(current: makeTrack(21), recent: recent, likedIDs: [21, 23]) == 21)
+        #expect(PlayerService.heartbeatSeed(current: current, recent: recent, likedIDs: [21]) == nil)
+    }
+    #endif
+
     @Test func measuresElapsedAudioAcrossPauseBufferAndSeeks() {
         var playback = ListeningPlayback()
         playback.sample(position: 0, uptime: 0, rate: 1, isPlaying: true)

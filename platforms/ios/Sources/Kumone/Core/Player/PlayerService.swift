@@ -833,10 +833,11 @@ final class PlayerService: ObservableObject {
     ///   lists that place in the Dock menu's recently played section; callers
     ///   playing an ad-hoc selection (search results, a single track) omit it.
     func play(tracks: [Track], source: PlaySource, startAt track: Track? = nil,
-              context: PlayContext? = nil) {
+              context: PlayContext? = nil, shuffle: Bool? = nil) {
         guard !tracks.isEmpty else { return }
         if let context { recordRecent(context) }
         leaveFM()
+        if let shuffle { shuffleEnabled = shuffle }
         queue = tracks
         queueItemIDs = tracks.map { _ in UUID().uuidString }
         self.source = source
@@ -863,11 +864,52 @@ final class PlayerService: ObservableObject {
     /// from a random song. Leaves shuffle on, matching the system player.
     func playShuffled(tracks: [Track], source: PlaySource, context: PlayContext? = nil) {
         guard !tracks.isEmpty else { return }
-        // `toggleShuffle` is a no-op in FM mode; `play` leaves FM anyway.
-        leaveFM()
-        if !shuffleEnabled { toggleShuffle() }
-        play(tracks: tracks, source: source, context: context)
+        play(tracks: tracks, source: source, context: context, shuffle: true)
     }
+
+    #if os(iOS)
+    func playNeteaseHeartbeat() async {
+        let account = AccountStore.shared
+        guard let owner = account.listeningSession,
+              let playlistID = account.likedSongsPlaylist?.id else {
+            ToastCenter.shared.show("请先登录网易云并同步红心歌单")
+            return
+        }
+        let likedIDs = account.likedTrackIDs
+        let seed = Self.heartbeatSeed(
+            current: currentTrack,
+            recent: LocalPlaylistStore.shared.recentTracks,
+            likedIDs: likedIDs
+        ) ?? likedIDs.randomElement()
+        guard let seed else {
+            ToastCenter.shared.show("请先在网易云收藏歌曲")
+            return
+        }
+        let generation = resolveGeneration
+        do {
+            let tracks = try await NeteaseAPI.intelligenceList(songID: seed, playlistID: playlistID)
+            guard !Task.isCancelled, account.listeningSession == owner, generation == resolveGeneration else { return }
+            guard !tracks.isEmpty else {
+                ToastCenter.shared.show("网易云暂未返回心动推荐")
+                return
+            }
+            play(tracks: tracks.map { $0.normalizedForLXPlayback() },
+                 source: .playlist(playlistID), context: .heartbeat, shuffle: false)
+        } catch {
+            guard !Task.isCancelled, account.listeningSession == owner, generation == resolveGeneration else { return }
+            ToastCenter.shared.show(error.localizedDescription)
+        }
+    }
+
+    nonisolated static func heartbeatSeed(current: Track?, recent: [Track], likedIDs: Set<Int>) -> Int? {
+        for track in [current].compactMap({ $0 }) + recent {
+            if let id = ListeningTrackIdentity(track: track).neteaseID, likedIDs.contains(id) {
+                return id
+            }
+        }
+        return nil
+    }
+    #endif
 
     func playTrack(_ track: Track) {
         leaveFM()

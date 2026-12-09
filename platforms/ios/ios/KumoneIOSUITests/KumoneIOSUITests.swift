@@ -163,8 +163,8 @@ final class KumoneIOSUITests: XCTestCase {
             }
             if destination.tab == "资料库" {
                 XCTAssertTrue(
-                    app.descendants(matching: .any)["libraryPlaylists"].firstMatch.waitForExistence(timeout: 5),
-                    "The library should expose its playlists category even when empty"
+                    app.staticTexts["我的歌单"].waitForExistence(timeout: 5),
+                    "The library should expose the user's playlists even when empty"
                 )
             }
             if destination.tab == "新发现" {
@@ -315,12 +315,7 @@ final class KumoneIOSUITests: XCTestCase {
         libraryTab.tap()
         XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
 
-        let more = app.buttons["libraryMoreOptions"].firstMatch
-        XCTAssertTrue(more.waitForExistence(timeout: 5))
-        more.tap()
-        let syncEntry = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label == %@", "librarySyncEntry", "同步资料库"
-        )).firstMatch
+        let syncEntry = app.descendants(matching: .any)["librarySyncEntry"].firstMatch
         XCTAssertTrue(syncEntry.waitForExistence(timeout: 5))
         syncEntry.tap()
 
@@ -705,14 +700,17 @@ final class KumoneIOSUITests: XCTestCase {
         app.launchArguments = ["-imusic-ui-testing", "-imusic-ui-player-fixture"]
         app.launch()
         app.tabBars.buttons["资料库"].tap()
-        let playlists = app.descendants(matching: .any)["libraryPlaylists"].firstMatch
-        XCTAssertTrue(playlists.waitForExistence(timeout: 10))
-        for title in ["艺人", "专辑", "歌曲", "最近添加"] {
-            XCTAssertTrue(app.staticTexts[title].firstMatch.isHittable)
-        }
-        playlists.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["libraryLikedSongs"].firstMatch.waitForExistence(timeout: 5))
-        app.navigationBars["播放列表"].buttons.firstMatch.tap()
+        let favorites = app.descendants(matching: .any)["libraryLikedSongs"].firstMatch
+        XCTAssertTrue(favorites.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["我的歌单"].exists)
+        XCTAssertFalse(app.staticTexts["艺人"].exists)
+        XCTAssertFalse(app.staticTexts["专辑"].exists)
+        favorites.tap()
+        XCTAssertTrue(app.navigationBars["收藏"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["playlistShuffle"].exists)
+        XCTAssertTrue(app.buttons["playlistPlay"].exists)
+        XCTAssertTrue(app.buttons["downloadPlaylist"].exists)
+        app.navigationBars["收藏"].buttons["资料库"].tap()
         let libraryScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         libraryScreenshot.name = "iMusic-library-categories"
         libraryScreenshot.lifetime = .keepAlways

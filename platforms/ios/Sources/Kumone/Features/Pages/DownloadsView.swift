@@ -13,26 +13,8 @@ struct TrackDownloadAction: View {
     }
 }
 
-struct PlaylistDownloadAction: View {
-    let title: String
-    let tracks: [Track]
-    var isComplete = true
-
-    var body: some View {
-        Button {
-            DownloadManager.shared.downloadBatch(tracks, title: title)
-        } label: {
-            Label(isComplete ? "下载整个歌单" : "下载已加载歌曲", systemImage: "arrow.down.circle")
-        }
-        .disabled(tracks.isEmpty)
-        .accessibilityIdentifier("downloadPlaylist")
-    }
-}
-
 struct DownloadsView: View {
     @ObservedObject private var downloads = DownloadManager.shared
-    @EnvironmentObject private var player: PlayerService
-    @State private var pendingRemoval: DownloadManager.Record?
 
     var body: some View {
         let saved = Set(downloads.records.map(\.id))
@@ -45,23 +27,39 @@ struct DownloadsView: View {
                     .listRowSeparator(.hidden)
             }
 
-            if !downloads.batches.isEmpty {
-                Section("歌单进度") {
+            if !downloads.batches.isEmpty || !downloads.singleRecords.isEmpty {
+                Section("播放列表") {
+                    if !downloads.singleRecords.isEmpty {
+                        NavigationLink {
+                            DownloadedTrackList(batchID: nil)
+                        } label: {
+                            Label("已下载的单曲列表", systemImage: "music.note.list")
+                                .font(.headline)
+                        }
+                    }
                     ForEach(downloads.batches) { batch in
                         let progress = batch.progress(saved: saved, active: active, failed: failed)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(batch.title).font(.headline)
-                            ProgressView(value: Double(progress.completed), total: Double(batch.keys.count)) {
-                                Text("已下载 \(progress.completed) / \(batch.keys.count) 首")
+                        NavigationLink {
+                            DownloadedTrackList(batchID: batch.id)
+                        } label: {
+                            HStack(spacing: 12) {
+                                CachedAsyncImage(url: batch.coverURL?.resizedImageURL(192), preservesArtwork: true)
+                                    .frame(width: 48, height: 48)
+                                    .clipShape(.rect(cornerRadius: Theme.Radius.small))
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(batch.title).font(.headline)
+                                    if progress.completed == batch.trackKeys.count {
+                                        Text("\(progress.completed) 首可离线播放")
+                                            .font(.subheadline).foregroundStyle(.secondary)
+                                    } else {
+                                        ProgressView(value: Double(progress.completed), total: Double(batch.trackKeys.count)) {
+                                            Text("已下载 \(progress.completed) / \(batch.trackKeys.count) 首")
+                                        }
+                                        Text("待完成 \(progress.active) · 失败 \(progress.failed) · 未完成 \(progress.incomplete)")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
                             }
-                            if progress.active > 0 || progress.failed > 0 || progress.incomplete > 0 {
-                                Text("待完成 \(progress.active) · 失败 \(progress.failed) · 未完成 \(progress.incomplete)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .swipeActions(allowsFullSwipe: false) {
-                            Button("隐藏进度") { downloads.dismissBatch(batch) }
                         }
                     }
                 }
@@ -108,7 +106,7 @@ struct DownloadsView: View {
                                 Text(item.message).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("重试") { downloads.download(item.track, quality: item.quality) }
+                            Button("重试") { downloads.retry(item) }
                                 .buttonStyle(.borderless)
                         }
                         .swipeActions {
@@ -118,27 +116,57 @@ struct DownloadsView: View {
                 }
             }
 
-            if !downloads.records.isEmpty {
-                Section("可离线播放") {
-                    ForEach(Array(downloads.records.enumerated()), id: \.element.id) { index, record in
-                        TrackRow(track: record.track, index: index + 1, style: .compact) {
-                            player.play(tracks: downloads.records.map(\.track), source: .none, startAt: record.track)
-                        }
-                        .swipeActions(allowsFullSwipe: false) {
-                            Button("移除下载", systemImage: "trash", role: .destructive) { pendingRemoval = record }
-                        }
+            PlayerClearanceSpacer().listRowSeparator(.hidden)
+        }
+        .listStyle(.plain)
+        .navigationTitle("已下载")
+    }
+}
+
+private struct DownloadedTrackList: View {
+    let batchID: String?
+    @ObservedObject private var downloads = DownloadManager.shared
+    @EnvironmentObject private var player: PlayerService
+    @State private var pendingRemoval: DownloadManager.Record?
+
+    var body: some View {
+        let batch = downloads.batches.first { $0.id == batchID }
+        let records = batch.map { downloads.records(for: $0) } ?? downloads.singleRecords
+        let tracks = records.map(\.track)
+        return List {
+            if records.isEmpty {
+                ContentUnavailableView("暂无可离线播放的歌曲", systemImage: "arrow.down.circle")
+            } else {
+                Button {
+                    player.play(tracks: tracks, source: .none, shuffle: false)
+                } label: {
+                    Label("顺序播放", systemImage: "play.fill")
+                }
+                Button {
+                    player.playShuffled(tracks: tracks, source: .none)
+                } label: {
+                    Label("随机播放", systemImage: "shuffle")
+                }
+                ForEach(Array(records.enumerated()), id: \.element.id) { index, record in
+                    TrackRow(track: record.track, index: index + 1, style: .compact) {
+                        player.play(tracks: tracks, source: .none, startAt: record.track)
+                    }
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button("移除下载", systemImage: "trash", role: .destructive) { pendingRemoval = record }
                     }
                 }
             }
             PlayerClearanceSpacer().listRowSeparator(.hidden)
         }
         .listStyle(.plain)
-        .navigationTitle("已下载")
+        .navigationTitle(batch?.title ?? "已下载的单曲列表")
         .confirmationDialog("移除此歌曲的下载？", isPresented: Binding(
             get: { pendingRemoval != nil },
             set: { if !$0 { pendingRemoval = nil } }
         ), presenting: pendingRemoval) { record in
             Button("移除下载", role: .destructive) { downloads.delete(record) }
+        } message: { _ in
+            Text("这首歌会从所有离线列表中移除。")
         }
     }
 }

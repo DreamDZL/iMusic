@@ -15,6 +15,9 @@ struct LXSourceManagerView: View {
     @State private var sourceExportFilename = "LX 音源.json"
     @State private var onlineSourceURL = ""
     @State private var isLoadingOnline = false
+    @State private var sourceToUpdate: LXSourceStore.Source?
+    @State private var updatingSourceID: String?
+    @State private var updateURL = ""
     @State private var sourceToDelete: LXSourceStore.Source?
     @State private var lxError: String?
     @State private var testingSourceID: String?
@@ -74,6 +77,31 @@ struct LXSourceManagerView: View {
             Button("关闭", role: .cancel) { lxError = nil }
         } message: {
             Text(lxError ?? "导入失败")
+        }
+        .alert("更新 LX 音源", isPresented: Binding(
+            get: { sourceToUpdate != nil },
+            set: { if !$0 { sourceToUpdate = nil } }
+        ), presenting: sourceToUpdate) { source in
+            TextField("音源脚本链接", text: $updateURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("下载并更新") {
+                let url = updateURL
+                updatingSourceID = source.id
+                Task {
+                    defer { updatingSourceID = nil }
+                    do {
+                        let changed = try await lxStore.update(source, from: url)
+                        sourceCheckResults[source.id] = nil
+                        ToastCenter.shared.show(changed ? "音源已更新" : "音源已是最新")
+                    } catch {
+                        lxError = error.localizedDescription
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { source in
+            Text("使用你信任的脚本链接更新「\(source.name)」，会保留启用状态和优先级。")
         }
         .alert("确认删除音源？", isPresented: Binding(
             get: { sourceToDelete != nil },
@@ -392,6 +420,13 @@ struct LXSourceManagerView: View {
 
                 Menu {
                     Button {
+                        updateURL = source.sourceURL ?? ""
+                        sourceToUpdate = source
+                    } label: {
+                        Label("检查更新", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(updatingSourceID != nil)
+                    Button {
                         exportSource(source)
                     } label: {
                         Label("导出音源脚本", systemImage: "square.and.arrow.up")
@@ -402,9 +437,13 @@ struct LXSourceManagerView: View {
                         Label("删除音源", systemImage: "trash")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 44, height: 44)
+                    if updatingSourceID == source.id {
+                        ProgressView().frame(width: 44, height: 44)
+                    } else {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("更多 \(source.name) 操作")

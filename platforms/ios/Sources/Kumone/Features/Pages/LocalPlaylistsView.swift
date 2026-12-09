@@ -6,11 +6,9 @@ import UIKit
 #endif
 
 struct LocalPlaylistsView: View {
-    var isLibraryRoot = true
     @StateObject private var store = LocalPlaylistStore.shared
     @State private var showImport = false
     @State private var showCreate = false
-    @State private var showSourceManager = false
     @State private var showReorderPlaylists = false
     @State private var isSelectingPlaylists = false
     @State private var selectedPlaylistIDs = Set<UUID>()
@@ -18,117 +16,82 @@ struct LocalPlaylistsView: View {
 
     var body: some View {
         List {
-            if isLibraryRoot {
+            if !isSelectingPlaylists {
                 Section {
-                    NavigationLink {
-                        LocalPlaylistsView(isLibraryRoot: false)
-                    } label: {
-                        libraryRow("播放列表", icon: "music.note.list")
+                    NavigationLink(value: Destination.likedSongs) {
+                        libraryRow("收藏", icon: "star")
                     }
-                    .accessibilityIdentifier("libraryPlaylists")
-                    categoryLink(.artists)
-                    categoryLink(.albums)
-                    categoryLink(.songs)
+                    .accessibilityIdentifier("libraryLikedSongs")
                     #if os(iOS)
                     NavigationLink { DownloadsView() } label: {
                         libraryRow("已下载", icon: "arrow.down.circle")
                     }
                     .accessibilityIdentifier("libraryDownloads")
                     #endif
+                    NavigationLink(value: Destination.recents) {
+                        libraryRow("最近播放", icon: "clock")
+                    }
+                    NavigationLink { LXSyncSettingsView() } label: {
+                        libraryRow("同步资料库", icon: "arrow.triangle.2.circlepath")
+                    }
+                    .accessibilityIdentifier("librarySyncEntry")
                 }
                 .listSectionSeparator(.hidden, edges: .top)
+            }
 
-                Section {
-                    if store.playlists.isEmpty {
-                        Text("添加歌单后，封面会显示在这里。")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        CardGrid {
-                            ForEach(store.playlists.sorted { $0.createdAt > $1.createdAt }.prefix(12)) { playlist in
-                                NavigationLink(value: Destination.localPlaylist(playlist.id)) {
-                                    CoverCardBody(
-                                        coverURL: playlist.coverURL?.resizedImageURL(384),
-                                        title: playlist.name,
-                                        subtitle: "\(playlist.tracks.count) 首歌曲",
-                                        customArtwork: {
-                                            AnyView(LocalPlaylistArtwork(playlist: playlist)
-                                                .background(.quaternary)
-                                                .overlay {
-                                                    if playlist.coverImageData == nil && playlist.coverURL == nil {
-                                                        Image(systemName: "music.note.list")
-                                                            .font(.largeTitle)
-                                                            .foregroundStyle(Theme.accent)
-                                                    }
-                                                })
-                                        }
-                                    )
-                                }
-                                .buttonStyle(.interactiveCard)
-                            }
-                        }
+            Section {
+                if store.playlists.isEmpty {
+                    ContentUnavailableView {
+                        Label("还没有播放列表", systemImage: "music.note.list")
+                    } description: {
+                        Text("创建播放列表，或导入你有权访问的公开歌单。")
+                    } actions: {
+                        Button("导入歌单") { showImport = true }
+                            .buttonStyle(.borderedProminent)
+                        Button("新建播放列表") { showCreate = true }
                     }
-                } header: {
-                    Text("最近添加")
-                        .font(.title2.bold())
-                        .foregroundStyle(.primary)
-                        .textCase(nil)
-                        .padding(.top, 14)
+                    .listRowBackground(Color.clear)
                 }
-                .listRowSeparator(.hidden)
-            } else {
-                NavigationLink(value: Destination.likedSongs) {
-                    libraryRow("我喜欢的音乐", icon: "star")
-                }
-                .accessibilityIdentifier("libraryLikedSongs")
-                Section {
-                    if store.playlists.isEmpty {
-                        ContentUnavailableView {
-                            Label("还没有播放列表", systemImage: "music.note.list")
-                        } description: {
-                            Text("创建播放列表，或导入你有权访问的公开歌单。")
-                        } actions: {
-                            Button("导入歌单") { showImport = true }
-                                .buttonStyle(.borderedProminent)
-                            Button("新建播放列表") { showCreate = true }
-                        }
-                        .listRowBackground(Color.clear)
-                    }
-
-                    ForEach(store.playlists) { playlist in
-                        if isSelectingPlaylists {
-                            Button {
-                                togglePlaylistSelection(playlist.id)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: selectedPlaylistIDs.contains(playlist.id)
-                                          ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(selectedPlaylistIDs.contains(playlist.id) ? Theme.accent : .secondary)
-                                    playlistListRow(playlist)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(playlist.name)，\(selectedPlaylistIDs.contains(playlist.id) ? "已选择" : "未选择")")
-                        } else {
-                            NavigationLink(value: Destination.localPlaylist(playlist.id)) {
+                ForEach(store.playlists) { playlist in
+                    if isSelectingPlaylists {
+                        Button {
+                            togglePlaylistSelection(playlist.id)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: selectedPlaylistIDs.contains(playlist.id)
+                                      ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selectedPlaylistIDs.contains(playlist.id) ? Theme.accent : .secondary)
                                 playlistListRow(playlist)
                             }
-                            .contextMenu {
-                                ShareLink(item: store.exportText(playlist)) {
-                                    Label("导出歌单", systemImage: "square.and.arrow.up")
-                                }
-                                Button("删除歌单", role: .destructive) { store.delete(id: playlist.id) }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(playlist.name)，\(selectedPlaylistIDs.contains(playlist.id) ? "已选择" : "未选择")")
+                    } else {
+                        NavigationLink(value: Destination.localPlaylist(playlist.id)) {
+                            playlistListRow(playlist)
+                        }
+                        .contextMenu {
+                            ShareLink(item: store.exportText(playlist)) {
+                                Label("导出歌单", systemImage: "square.and.arrow.up")
                             }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) { store.delete(id: playlist.id) } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
+                            Button("删除歌单", role: .destructive) { store.delete(id: playlist.id) }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) { store.delete(id: playlist.id) } label: {
+                                Label("删除", systemImage: "trash")
                             }
                         }
                     }
-                    .onMove { offsets, destination in
-                        store.movePlaylists(fromOffsets: offsets, toOffset: destination)
-                    }
                 }
+                .onMove { offsets, destination in
+                    store.movePlaylists(fromOffsets: offsets, toOffset: destination)
+                }
+            } header: {
+                Text("我的歌单")
+                    .font(.title2.bold())
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
+                    .padding(.top, 12)
             }
             #if os(iOS)
             PlayerClearanceSpacer().listRowSeparator(.hidden)
@@ -138,7 +101,7 @@ struct LocalPlaylistsView: View {
         // Same side margin as every other page instead of the bare list inset.
         .contentMargins(.horizontal, Theme.Layout.contentInset - 16, for: .scrollContent)
         .tint(Theme.accent)
-        .navigationTitle(isLibraryRoot ? "资料库" : "播放列表")
+        .navigationTitle("资料库")
 #if os(iOS)
         .refreshable {
             let sync = LXSyncService.shared
@@ -159,7 +122,7 @@ struct LocalPlaylistsView: View {
                         isSelectingPlaylists = false
                         selectedPlaylistIDs.removeAll()
                     }
-                } else if !isLibraryRoot {
+                } else {
                     Button("编辑") { isSelectingPlaylists = true }
                         .disabled(store.playlists.isEmpty)
                 }
@@ -179,34 +142,16 @@ struct LocalPlaylistsView: View {
                     .disabled(selectedExistingPlaylistIDs.isEmpty)
                 } else {
                     Menu {
-                        if isLibraryRoot {
-                            NavigationLink(value: Destination.recents) {
-                                Label("最近播放", systemImage: "clock")
-                            }
-                            NavigationLink(value: Destination.collections) {
-                                Label("我的收藏", systemImage: "square.stack")
-                            }
-                            NavigationLink { LXSyncSettingsView() } label: {
-                                Label("同步资料库", systemImage: "arrow.triangle.2.circlepath")
-                            }
-                            .accessibilityIdentifier("librarySyncEntry")
-                            Divider()
-                        } else {
-                            Button {
-                                showReorderPlaylists = true
-                            } label: {
-                                Label("调整歌单顺序", systemImage: "line.3.horizontal")
-                            }
+                        Button {
+                            showReorderPlaylists = true
+                        } label: {
+                            Label("调整歌单顺序", systemImage: "line.3.horizontal")
                         }
+                        .disabled(store.playlists.count < 2)
                         Button {
                             showImport = true
                         } label: {
                             Label("导入歌单", systemImage: "square.and.arrow.down")
-                        }
-                        Button {
-                            showSourceManager = true
-                        } label: {
-                            Label("管理 LX 音源", systemImage: "waveform.badge.plus")
                         }
                         NavigationLink {
                             SettingsView()
@@ -226,11 +171,6 @@ struct LocalPlaylistsView: View {
                             .accessibilityLabel("新建播放列表")
                     }
                 }
-            }
-        }
-        .sheet(isPresented: $showSourceManager) {
-            NavigationStack {
-                LXSourceManagerView()
             }
         }
         .sheet(isPresented: $showReorderPlaylists) {
@@ -262,14 +202,6 @@ struct LocalPlaylistsView: View {
         }
     }
 
-    private func categoryLink(_ category: LibraryCategoryView.Category) -> some View {
-        NavigationLink {
-            LibraryCategoryView(category: category)
-        } label: {
-            libraryRow(LocalizedStringKey(category.rawValue), icon: category.icon)
-        }
-    }
-
     private func libraryRow(_ title: LocalizedStringKey, icon: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
@@ -278,8 +210,8 @@ struct LocalPlaylistsView: View {
             Text(title)
                 .foregroundStyle(.primary)
         }
-        .font(.body)
-        .frame(minHeight: 36)
+        .font(.title3.weight(.semibold))
+        .frame(minHeight: 42)
     }
 
     private func playlistListRow(_ playlist: LocalPlaylist) -> some View {
@@ -296,7 +228,7 @@ struct LocalPlaylistsView: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(playlist.name).font(.body).lineLimit(1)
+                Text(playlist.name).font(.body.weight(.semibold)).lineLimit(2)
                 Text(["\(playlist.tracks.count) 首歌曲", playlist.sourceName]
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline)
@@ -327,117 +259,6 @@ struct LocalPlaylistsView: View {
         }
     }
 
-}
-
-private struct LibraryCategoryView: View {
-    enum Category: String {
-        case songs = "歌曲"
-        case artists = "艺人"
-        case albums = "专辑"
-
-        var icon: String {
-            switch self {
-            case .songs: "music.note"
-            case .artists: "music.microphone"
-            case .albums: "square.stack"
-            }
-        }
-    }
-
-    let category: Category
-    @ObservedObject private var store = LocalPlaylistStore.shared
-    #if os(iOS)
-    @ObservedObject private var downloads = DownloadManager.shared
-    #endif
-
-    var body: some View {
-        tracksPage
-            .navigationTitle(category.rawValue)
-    }
-
-    @ViewBuilder
-    private var tracksPage: some View {
-        let songs = libraryTracks
-        if songs.isEmpty {
-            EmptyStateView(icon: category.icon, title: "资料库暂无内容")
-        } else if category == .songs {
-            songList(songs)
-        } else {
-            let items = groupedTracks(songs)
-            if items.isEmpty {
-                EmptyStateView(icon: category.icon, title: "资料库暂无内容")
-            } else {
-                List {
-                    ForEach(items) { item in
-                        NavigationLink {
-                            songList(item.tracks).navigationTitle(item.title)
-                        } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.title)
-                                    if category == .albums, let track = item.tracks.first {
-                                        Text(track.artistNames).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            } icon: {
-                                Image(systemName: category.icon)
-                            }
-                        }
-                    }
-                    PlayerClearanceSpacer().listRowSeparator(.hidden)
-                }
-                .listStyle(.plain)
-            }
-        }
-    }
-
-    private struct Group: Identifiable {
-        let id: String
-        let title: String
-        var tracks: [Track] = []
-    }
-
-    private func groupedTracks(_ tracks: [Track]) -> [Group] {
-        var groups: [String: Group] = [:]
-        for track in tracks {
-            switch category {
-            case .artists:
-                for name in Set(track.artists.map(\.name)) where !name.isEmpty {
-                    groups[name, default: Group(id: name, title: name)].tracks.append(track)
-                }
-            case .albums:
-                let album = track.album
-                guard !album.name.isEmpty else { continue }
-                let identity = album.id > 0 ? String(album.id) : track.artistNames
-                let id = "\(track.source ?? "wy")|\(album.name)|\(identity)"
-                groups[id, default: Group(id: id, title: album.name)].tracks.append(track)
-            case .songs:
-                break
-            }
-        }
-        return groups.values.sorted {
-            let titleOrder = $0.title.localizedStandardCompare($1.title)
-            return titleOrder == .orderedSame ? $0.id < $1.id : titleOrder == .orderedAscending
-        }
-    }
-
-    private var libraryTracks: [Track] {
-        var tracks = store.favoriteTracks + store.playlists.flatMap(\.tracks)
-        #if os(iOS)
-        tracks += downloads.records.map(\.track)
-        #endif
-        var seen = Set<String>()
-        return tracks.filter { seen.insert($0.playbackKey).inserted }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-
-    private func songList(_ tracks: [Track]) -> some View {
-        ScrollView {
-            TrackListView(tracks: tracks)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
-            PlayerClearanceSpacer()
-        }
-    }
 }
 
 struct LikedSongsView: View {
@@ -474,7 +295,12 @@ struct LikedSongsView: View {
                         : nil,
                     description: String(localized: "账号收藏会复制到 iMusic 资料库；在这里的收藏和删除不会写回网易云或 QQ 音乐。"),
                     playDisabled: visibleTracks.isEmpty,
-                    onPlay: { player.play(tracks: visibleTracks, source: .none) },
+                    onDownload: {
+                        #if os(iOS)
+                        DownloadManager.shared.downloadBatch(store.favoriteTracks, id: "favorites", title: "收藏", coverURL: nil)
+                        #endif
+                    },
+                    onPlay: { player.play(tracks: visibleTracks, source: .none, shuffle: false) },
                     onShuffle: { player.playShuffled(tracks: visibleTracks, source: .none) }
                 ) {
                     LinearGradient(
@@ -519,7 +345,7 @@ struct LikedSongsView: View {
             }
             .padding(.top, 14)
         }
-        .navigationTitle("我喜欢的音乐")
+        .navigationTitle("收藏")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -831,9 +657,19 @@ private struct LocalPlaylistArtwork: View {
         Group {
             #if os(iOS)
             if let data = playlist.coverImageData, let image = UIImage(data: data) {
-                Image(uiImage: image).resizable().scaledToFill()
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background {
+                        GeometryReader { geometry in
+                            Image(uiImage: image).resizable().scaledToFill()
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                                .blur(radius: 20, opaque: true)
+                                .overlay(.black.opacity(0.18))
+                                .clipped()
+                        }
+                    }
             } else {
-                CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(160), animated: false)
+                CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(768), animated: false, preservesArtwork: true)
             }
             #else
             CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(160), animated: false)
@@ -867,7 +703,12 @@ struct LocalPlaylistDetailView: View {
                             "更新于 \($0.formatted(date: .abbreviated, time: .omitted))"
                         },
                         playDisabled: playlist.tracks.isEmpty,
-                        onPlay: { player.play(tracks: playlist.tracks, source: .none) },
+                        onDownload: {
+                            #if os(iOS)
+                            DownloadManager.shared.downloadBatch(playlist.tracks, id: "local:\(playlist.id)", title: playlist.name, coverURL: playlist.coverURL)
+                            #endif
+                        },
+                        onPlay: { player.play(tracks: playlist.tracks, source: .none, shuffle: false) },
                         onShuffle: { player.playShuffled(tracks: playlist.tracks, source: .none) }
                     ) {
                         LocalPlaylistArtwork(playlist: playlist)
@@ -943,9 +784,6 @@ struct LocalPlaylistDetailView: View {
                 if !isSelectingTracks, let playlist = store.playlist(id: playlistID) {
                     // One "⋯" menu instead of a row of five toolbar glyphs.
                     Menu {
-                        #if os(iOS)
-                        PlaylistDownloadAction(title: playlist.name, tracks: playlist.tracks)
-                        #endif
                         if !playlist.tracks.isEmpty {
                             Button {
                                 showAddTracks = true

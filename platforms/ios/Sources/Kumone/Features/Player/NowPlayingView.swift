@@ -201,10 +201,10 @@ struct NowPlayingView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .transition(.opacity)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.97).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : AppAnimation.quick, value: showQualityPicker)
+        .animation(reduceMotion ? nil : AppAnimation.smooth, value: showQualityPicker)
         #else
         .sheet(isPresented: $showQualityPicker) {
             QualityPickerPanel(maxHeight: 450) { showQualityPicker = false }
@@ -1591,6 +1591,7 @@ struct NowPlayingView: View {
                 }
                 .buttonStyle(.pressable)
                 .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                .accessibilityIdentifier("nowPlayingFavorite")
 
                 Menu {
                     Button {
@@ -2234,8 +2235,8 @@ private struct QualityPickerPanel: View {
             }
         }
         .padding(16)
-        .environment(\.colorScheme, .dark)
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
+        .background(.background, in: RoundedRectangle(cornerRadius: 24))
         .compatGlass(in: RoundedRectangle(cornerRadius: 24))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("playbackQualityPanel")

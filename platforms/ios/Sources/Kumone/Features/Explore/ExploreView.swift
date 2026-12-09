@@ -414,7 +414,7 @@ struct ExploreView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .padding(.bottom, 8)
-                CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(900), animated: false)
+                CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(1080), animated: false, preservesArtwork: true)
                     .frame(width: width, height: (width * 0.66).rounded())
                     .background(.quaternary.opacity(0.5))
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))

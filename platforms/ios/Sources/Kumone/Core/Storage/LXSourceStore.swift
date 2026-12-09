@@ -166,10 +166,37 @@ final class LXSourceStore: ObservableObject {
     /// after import; the URL is metadata only and is never fetched at playback
     /// time. This mirrors LX Mobile's explicit online-import flow.
     func importOnlineScript(_ rawURL: String) async throws {
+        let (data, url, name) = try await fetchScript(rawURL)
+        try importScript(data, suggestedName: name, sourceURL: url.absoluteString)
+    }
+
+    @discardableResult
+    func update(_ source: Source, from rawURL: String) async throws -> Bool {
+        let (data, url, _) = try await fetchScript(rawURL)
+        let candidate = try decodeSourceData(data, suggestedName: source.name, sourceURL: url.absoluteString)
+        guard let index = sources.firstIndex(where: { $0.id == source.id }),
+              sources[index] == source else { throw ImportError.sourceChanged }
+        let replacement = Self.updatedSource(source, using: candidate)
+        guard replacement != source else { return false }
+        var updated = sources
+        updated[index] = replacement
+        try JSONEncoder().encode(updated).write(to: Self.fileURL, options: .atomic)
+        sources = updated
+        sourceConfigurationDidChange()
+        return true
+    }
+
+    nonisolated static func updatedSource(_ source: Source, using candidate: Source) -> Source {
+        Source(id: source.id, name: candidate.name, description: candidate.description,
+               version: candidate.version, author: candidate.author, homepage: candidate.homepage,
+               script: candidate.script, sourceURL: candidate.sourceURL)
+    }
+
+    private func fetchScript(_ rawURL: String) async throws -> (Data, URL, String) {
         guard let url = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(),
               ["http", "https"].contains(scheme),
-              url.host != nil else {
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else {
             throw ImportError.invalidURL
         }
 
@@ -177,16 +204,27 @@ final class LXSourceStore: ObservableObject {
         request.setValue("iMusic LX source importer", forHTTPHeaderField: "User-Agent")
         request.setValue("text/plain, application/json, application/javascript, */*", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 30
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let finalURL = http.url, ["http", "https"].contains(finalURL.scheme?.lowercased() ?? ""),
+              finalURL.host != nil, finalURL.user == nil, finalURL.password == nil,
+              scheme != "https" || finalURL.scheme?.lowercased() == "https" else {
             throw ImportError.downloadFailed
         }
-        guard data.count <= 16_000_000 else { throw ImportError.tooLarge }
+        let limit = 16_000_000
+        guard response.expectedContentLength <= Int64(limit) else { throw ImportError.tooLarge }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw ImportError.tooLarge }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
 
         let suggestedName = url.deletingPathExtension().lastPathComponent.isEmpty
             ? (url.host ?? "LX 音源")
             : url.deletingPathExtension().lastPathComponent
-        try importScript(data, suggestedName: suggestedName, sourceURL: url.absoluteString)
+        return (data, url, suggestedName)
     }
 
     func select(_ id: String?) {
@@ -274,6 +312,7 @@ final class LXSourceStore: ObservableObject {
         case downloadFailed
         case tooLarge
         case exportFailed
+        case sourceChanged
 
         var errorDescription: String? {
             switch self {
@@ -284,6 +323,7 @@ final class LXSourceStore: ObservableObject {
             case .downloadFailed: return "音源下载失败，请检查链接和网络"
             case .tooLarge: return "音源文件超过 16 MB，已拒绝导入"
             case .exportFailed: return "无法导出音源文件"
+            case .sourceChanged: return "音源已变更，请重新打开后再更新"
             }
         }
     }
