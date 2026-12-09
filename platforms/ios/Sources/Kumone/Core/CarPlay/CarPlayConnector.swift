@@ -96,14 +96,7 @@ public final class CarPlayConnector: NSObject {
             }
             .store(in: &cancellables)
 
-        // Subscribe to isPlaying in addition to isFMMode: the action button label
-        // ("Next" vs "Resume Roaming") and the "Now Roaming" row both need to react
-        // when playback starts or stops. Watching only isFMMode is what caused the
-        // original sync bug — the button would stay stuck on "Start Roaming" forever
-        // even after FM was actually playing, because isFMMode flips to true
-        // synchronously inside startFM(), well before fmAdvance() has finished
-        // fetching tracks and startPlaying() has flipped isPlaying to true.
-        // Without this observer there's no later trigger to refresh the tab.
+        // Refresh the action label when the station starts or pauses playback.
         PlayerService.shared.$isPlaying
             .dropFirst()
             .removeDuplicates()
@@ -379,12 +372,11 @@ public final class CarPlayConnector: NSObject {
         var sections: [CPListSection] = []
         let loggedIn = AccountStore.shared.isLoggedIn
 
-        // 1. Today's picks — feature cards
-        if loggedIn {
-            sections.append(contentsOf: CarPlayTemplateFactory.recommendFeatureSections(
-                onTap: { [weak self] feature in self?.handleRecommendFeatureTap(feature) }
-            ))
-        }
+        // 1. Today's picks — only Daily requires the NetEase account.
+        sections.append(contentsOf: CarPlayTemplateFactory.recommendFeatureSections(
+            includesDaily: loggedIn,
+            onTap: { [weak self] feature in self?.handleRecommendFeatureTap(feature) }
+        ))
 
         // 2. Recommended playlists
         sections.append(contentsOf: CarPlayTemplateFactory.playlistSections(
@@ -517,18 +509,9 @@ public final class CarPlayConnector: NSObject {
         }
     }
 
-    /// Refreshes the Roaming tab on CarPlay. Logged-in users get the FM template
-    /// with the currently playing track row plus the action button (Start Roaming /
-    /// Next / Resume Roaming). Logged-out users see an empty view prompting them
-    /// to sign in to NetEase Music first.
+    /// Refreshes the station controls for the current local radio session.
     private func updateFMTab() {
         guard let fmTab else { return }
-        let loggedIn = AccountStore.shared.isLoggedIn
-        if !loggedIn {
-            fmTab.updateSections([])
-            fmTab.emptyViewTitleVariants = [String(localized: "请先登录网易云音乐")]
-            return
-        }
         let player = PlayerService.shared
         let sections = CarPlayTemplateFactory.fmSection(
             isFMMode: player.isFMMode,
@@ -540,20 +523,7 @@ public final class CarPlayConnector: NSObject {
         fmTab.emptyViewTitleVariants = ["正在加载…"]
     }
 
-    /// What happens when the driver taps the FM tab's action button, depending
-    /// on what the player is doing right now:
-    /// - FM mode is off entirely → fire `startFM()` to begin a fresh roaming
-    ///   session (fetches recommendations from NetEase and starts playing).
-    /// - FM mode is on and we're playing → skip ahead via `fmNext()`. We
-    ///   intentionally don't reuse `next()` here because FM doesn't use the
-    ///   normal queue — its tracks are pulled one batch at a time from
-    ///   NetEase's recommendation API, and CPNowPlayingTemplate's built-in
-    ///   "next" button doesn't know about that semantics. Putting the skip
-    ///   right on the FM tab keeps the driver's intent obvious.
-    /// - FM mode is on but we're paused → just resume with `togglePlayPause()`.
-    ///   Using `startFM()` here would wipe the FM queue and start a brand-new
-    ///   session, which is definitely not what the driver wants when they
-    ///   just hit pause and are tapping to come back.
+    /// The station action starts, skips, or resumes radio according to playback state.
     private func handleFMTap() {
         let player = PlayerService.shared
         if !player.isFMMode {

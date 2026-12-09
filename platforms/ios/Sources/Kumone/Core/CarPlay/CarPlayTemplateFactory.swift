@@ -425,16 +425,13 @@ struct CarPlayRadarPlaylist: Identifiable, Hashable {
 }
 
 extension CarPlayTemplateFactory {
-    /// The "Today's Picks" section at the top of the Recommend tab — three feature entry rows.
-    /// Only shown when logged in; the caller skips this section otherwise.
+    /// The "Today's Picks" section at the top of the Recommend tab.
     static func recommendFeatureSections(
+        includesDaily: Bool,
         onTap: @escaping (CarPlayRecommendFeature) -> Void
     ) -> [CPListSection] {
-        let items = [
-            makeFeatureItem(.daily, onTap: onTap),
-            makeFeatureItem(.fm, onTap: onTap),
-            makeFeatureItem(.heartbeat, onTap: onTap),
-        ]
+        let features: [CarPlayRecommendFeature] = includesDaily ? [.daily, .fm, .heartbeat] : [.fm, .heartbeat]
+        let items = features.map { makeFeatureItem($0, onTap: onTap) }
         return [CPListSection(items: items, header: "今日推荐", sectionIndexTitle: nil)]
     }
 
