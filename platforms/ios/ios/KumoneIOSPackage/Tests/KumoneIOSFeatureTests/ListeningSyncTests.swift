@@ -216,3 +216,33 @@ import Testing
         }, album: AlbumRef(id: 0, name: album, picUrl: nil), durationMS: duration, source: source)
     }
 }
+
+#if os(iOS)
+@Test func libraryBackupIncludesLocalDataAndPreferencesWithoutCredentials() throws {
+    let suite = "iMusic-backup-tests-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let playlistData = Data(#"[{"name":"My Playlist"}]"#.utf8)
+    defaults.set("lossless", forKey: "settings.audioQuality")
+    defaults.set(playlistData, forKey: "moumusic.localPlaylists.v1")
+    defaults.set(["synth-pop"], forKey: "moumusic.searchHistory.v1")
+    defaults.set("https://sync.example", forKey: "imusic.lxSync.endpoint")
+    defaults.set("secret-cookie", forKey: "MUSIC_U")
+
+    let sourcesURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).json")
+    try Data(#"[{"id":"source-1","script":"// LX script"}]"#.utf8).write(to: sourcesURL)
+    defer { try? FileManager.default.removeItem(at: sourcesURL) }
+    let absentURL = sourcesURL.appendingPathExtension("absent")
+    let data = try LibraryBackup.export(defaults: defaults, sourcesURL: sourcesURL,
+                                        downloadsURL: absentURL, collectionsURL: absentURL)
+    let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let preferences = try #require(json["preferences"] as? [String: Any])
+
+    #expect((json["playlists"] as? [[String: String]])?.first?["name"] == "My Playlist")
+    #expect(json["searchHistory"] as? [String] == ["synth-pop"])
+    #expect(preferences["settings.audioQuality"] as? String == "lossless")
+    #expect(json["lxSyncEndpoint"] as? String == "https://sync.example")
+    #expect((json["lxSources"] as? [[String: String]])?.first?["script"] == "// LX script")
+    #expect(!String(decoding: data, as: UTF8.self).contains("secret-cookie"))
+}
+#endif

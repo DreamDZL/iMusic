@@ -5,6 +5,9 @@ struct SettingsView: View {
 #if os(iOS)
     @StateObject private var lxStore = LXSourceStore.shared
     @StateObject private var updateLog = IOSUpdateLogStore.shared
+    @State private var isExportingBackup = false
+    @State private var backupDocument: LibraryBackupDocument?
+    @State private var backupError: String?
 #endif
     @State private var cacheSize = "计算中…"
     @State private var showEqualizer = false
@@ -34,6 +37,9 @@ struct SettingsView: View {
                             .tag(quality)
                     }
                 }
+#if os(iOS)
+                .pickerStyle(.menu)
+#endif
                 Text("音质显示为音源明确返回的实际档位；若第三方音源未提供音质信息，会显示当前请求档位。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -132,6 +138,22 @@ struct SettingsView: View {
             SettingsDisclosureSection("存储", isExpanded: sectionBinding("storage")) {
                 LabeledContent("图片缓存", value: cacheSize)
                 Button("清除缓存") { clearCache() }
+#if os(iOS)
+                Button {
+                    do {
+                        backupDocument = try LibraryBackupDocument()
+                        isExportingBackup = true
+                    } catch {
+                        backupError = error.localizedDescription
+                    }
+                } label: {
+                    Label("导出完整备份", systemImage: "square.and.arrow.up")
+                }
+                .accessibilityIdentifier("exportLibraryBackup")
+                Text("包含歌单、收藏、下载列表、播放记录、偏好、均衡器、LX 音源与同步列表。账号凭据与已下载的音频留在本机。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+#endif
             }
 
             SettingsDisclosureSection("更新", isExpanded: sectionBinding("updates")) {
@@ -176,6 +198,24 @@ struct SettingsView: View {
             EqualizerView()
         }
 #if os(iOS)
+        .fileExporter(
+            isPresented: $isExportingBackup,
+            document: backupDocument,
+            contentType: .json,
+            defaultFilename: "iMusic-完整备份"
+        ) { result in
+            if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+                backupError = error.localizedDescription
+            }
+        }
+        .alert("备份导出失败", isPresented: Binding(
+            get: { backupError != nil },
+            set: { if !$0 { backupError = nil } }
+        )) {
+            Button("关闭", role: .cancel) { backupError = nil }
+        } message: {
+            Text(backupError ?? "")
+        }
         .sheet(isPresented: $showSourceManager) {
             NavigationStack {
                 LXSourceManagerView()

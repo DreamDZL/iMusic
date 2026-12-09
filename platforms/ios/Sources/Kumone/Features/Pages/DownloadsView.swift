@@ -137,16 +137,20 @@ private struct DownloadedTrackList: View {
             if records.isEmpty {
                 ContentUnavailableView("暂无可离线播放的歌曲", systemImage: "arrow.down.circle")
             } else {
-                Button {
-                    player.play(tracks: tracks, source: .none, shuffle: false)
-                } label: {
-                    Label("顺序播放", systemImage: "play.fill")
+                CollectionHeader(
+                    title: batch?.title ?? "已下载的单曲列表",
+                    detail: "\(tracks.count) 首可离线播放",
+                    onPlay: { player.play(tracks: tracks, source: .none, shuffle: false) },
+                    onShuffle: { player.playShuffled(tracks: tracks, source: .none) }
+                ) {
+                    CachedAsyncImage(
+                        url: (batch?.coverURL ?? tracks.first?.album.picUrl)?.resizedImageURL(600),
+                        preservesArtwork: true
+                    )
                 }
-                Button {
-                    player.playShuffled(tracks: tracks, source: .none)
-                } label: {
-                    Label("随机播放", systemImage: "shuffle")
-                }
+                .padding(.vertical, 12)
+                .listRowInsets(.init())
+                .listRowSeparator(.hidden)
                 ForEach(Array(records.enumerated()), id: \.element.id) { index, record in
                     TrackRow(track: record.track, index: index + 1, style: .compact) {
                         player.play(tracks: tracks, source: .none, startAt: record.track)

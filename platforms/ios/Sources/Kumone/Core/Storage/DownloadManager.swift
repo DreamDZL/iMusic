@@ -100,11 +100,11 @@ final class DownloadManager: NSObject, ObservableObject {
         applicationDirectory.appendingPathComponent("Downloads", isDirectory: true)
     }
 
-    private nonisolated static var manifestURL: URL {
+    nonisolated static var manifestURL: URL {
         applicationDirectory.appendingPathComponent("downloads.json")
     }
 
-    private nonisolated static var collectionsURL: URL {
+    nonisolated static var collectionsURL: URL {
         applicationDirectory.appendingPathComponent("download-collections.json")
     }
 

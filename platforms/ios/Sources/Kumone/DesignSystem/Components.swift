@@ -198,6 +198,12 @@ struct CollectionHeader<Artwork: View, Actions: View>: View {
                     .padding(.top, 4)
             }
 
+            #if os(iOS)
+            CollectionPlaybackButtons(onPlay: onPlay, onShuffle: onShuffle,
+                                      onDownload: onDownload, downloadLabel: downloadLabel)
+                .disabled(playDisabled)
+                .padding(.top, 18)
+            #else
             HStack(spacing: 12) {
                 Button(action: onShuffle) {
                     Image(systemName: "shuffle").frame(width: 42, height: 34)
@@ -231,6 +237,7 @@ struct CollectionHeader<Artwork: View, Actions: View>: View {
             .tint(Theme.accent)
             .disabled(playDisabled)
             .padding(.top, 18)
+            #endif
 
             actions()
                 .padding(.top, 10)
@@ -256,6 +263,52 @@ struct CollectionHeader<Artwork: View, Actions: View>: View {
         .padding(.horizontal, Theme.Layout.contentInset)
     }
 }
+
+#if os(iOS)
+private struct CollectionPlaybackButtons: View {
+    let onPlay: () -> Void
+    let onShuffle: () -> Void
+    let onDownload: (() -> Void)?
+    let downloadLabel: LocalizedStringKey
+    @ScaledMetric(relativeTo: .body) private var height: CGFloat = 48
+
+    var body: some View {
+        HStack(spacing: 14) {
+            sideButton("shuffle", title: "随机播放", id: "playlistShuffle", action: onShuffle)
+            Button(action: onPlay) {
+                Label("播放", systemImage: "play.fill")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: height)
+                    .background(Theme.accent, in: Capsule())
+                    .foregroundStyle(.white)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel("顺序播放")
+            .accessibilityIdentifier("playlistPlay")
+            if let onDownload {
+                sideButton("arrow.down", title: downloadLabel, id: "downloadPlaylist", action: onDownload)
+            }
+        }
+        .frame(maxWidth: min(height * (onDownload == nil ? 4.65 : 5.92), 440))
+    }
+
+    private func sideButton(_ icon: String, title: LocalizedStringKey, id: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.title3.weight(.semibold))
+                .frame(width: height, height: height)
+                .foregroundStyle(Theme.accent)
+                .background(Theme.accent.opacity(0.14), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(id)
+    }
+}
+#endif
 
 extension CollectionHeader where Actions == EmptyView {
     init(

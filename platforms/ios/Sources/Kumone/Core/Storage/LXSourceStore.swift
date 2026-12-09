@@ -789,12 +789,12 @@ final class LXSourceStore: ObservableObject {
         LXUserAPIService.sourceConfigurationDidChange()
     }
 
-    private static var directoryURL: URL {
+    private nonisolated static var directoryURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Moumusic", isDirectory: true)
     }
 
-    private static var fileURL: URL {
+    nonisolated static var fileURL: URL {
         directoryURL.appendingPathComponent("lx-sources.json")
     }
 }

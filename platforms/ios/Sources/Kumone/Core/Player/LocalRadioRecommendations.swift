@@ -29,10 +29,16 @@ enum LocalRadioRecommendations {
         var selected: [Track] = []
         // Give each source of listening preferences room in the first batch.
         for group in [favorites, frequent, recent] {
-            selected.append(contentsOf: group.lazy.filter { seen.insert($0.playbackKey).inserted }.prefix(2))
+            let limit = selected.count + 2
+            for track in group {
+                if seen.insert(track.playbackKey).inserted { selected.append(track) }
+                if selected.count == limit { break }
+            }
         }
-        selected.append(contentsOf: (favorites + recent).lazy
-            .filter { seen.insert($0.playbackKey).inserted }.prefix(6 - selected.count))
+        for track in favorites + recent {
+            if selected.count == 6 { break }
+            if seen.insert(track.playbackKey).inserted { selected.append(track) }
+        }
         return selected
     }
 

@@ -145,7 +145,7 @@ struct NowPlayingView: View {
         #endif
         .task(id: lyricSelectionRevision) {
             guard selectedLyricID != nil else { return }
-            try? await Task.sleep(for: .milliseconds(650))
+            try? await Task.sleep(for: .milliseconds(235))
             guard !Task.isCancelled else { return }
             selectedLyricID = nil
         }
@@ -189,7 +189,7 @@ struct NowPlayingView: View {
             if showQualityPicker {
                 GeometryReader { geometry in
                     ZStack {
-                        Color.black.opacity(0.28)
+                        Color.black.opacity(0.14)
                             .ignoresSafeArea()
                             .onTapGesture { showQualityPicker = false }
                             .accessibilityHidden(true)
@@ -2029,8 +2029,12 @@ struct NowPlayingView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 6)
         .padding(.horizontal, 10)
-        .background(.white.opacity(selected ? 0.16 : 0),
-                    in: RoundedRectangle(cornerRadius: Theme.Radius.standard))
+        .background {
+            RoundedRectangle(cornerRadius: Theme.Radius.standard)
+                .fill(.white.opacity(0.16))
+                .opacity(selected ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: selected ? 0.08 : 0.12), value: selected)
+        }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -2236,8 +2240,7 @@ private struct QualityPickerPanel: View {
         }
         .padding(16)
         .foregroundStyle(.primary)
-        .background(.background, in: RoundedRectangle(cornerRadius: 24))
-        .compatGlass(in: RoundedRectangle(cornerRadius: 24))
+        .compatGlass(in: RoundedRectangle(cornerRadius: Theme.Radius.panel))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("playbackQualityPanel")
         .accessibilityAction(.escape) { dismiss() }

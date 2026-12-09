@@ -332,6 +332,8 @@ final class KumoneIOSUITests: XCTestCase {
 
         let syncEntry = app.descendants(matching: .any)["librarySyncEntry"].firstMatch
         XCTAssertTrue(syncEntry.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(syncEntry.frame.height, 50,
+                                    "Library navigation rows should retain a comfortable tap target")
         syncEntry.tap()
 
         XCTAssertTrue(

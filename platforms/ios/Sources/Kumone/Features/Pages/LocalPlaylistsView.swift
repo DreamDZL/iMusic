@@ -22,19 +22,23 @@ struct LocalPlaylistsView: View {
                         libraryRow("收藏", icon: "star")
                     }
                     .accessibilityIdentifier("libraryLikedSongs")
+                    .listRowInsets(libraryCategoryInsets)
                     #if os(iOS)
                     NavigationLink { DownloadsView() } label: {
                         libraryRow("已下载", icon: "arrow.down.circle")
                     }
                     .accessibilityIdentifier("libraryDownloads")
+                    .listRowInsets(libraryCategoryInsets)
                     #endif
                     NavigationLink(value: Destination.recents) {
                         libraryRow("最近播放", icon: "clock")
                     }
+                    .listRowInsets(libraryCategoryInsets)
                     NavigationLink { LXSyncSettingsView() } label: {
                         libraryRow("同步资料库", icon: "arrow.triangle.2.circlepath")
                     }
                     .accessibilityIdentifier("librarySyncEntry")
+                    .listRowInsets(libraryCategoryInsets)
                 }
                 .listSectionSeparator(.hidden, edges: .top)
             }
@@ -202,16 +206,21 @@ struct LocalPlaylistsView: View {
         }
     }
 
+    private var libraryCategoryInsets: EdgeInsets {
+        EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+    }
+
     private func libraryRow(_ title: LocalizedStringKey, icon: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
+                .font(.title2.weight(.medium))
                 .foregroundStyle(Theme.accent)
-                .frame(width: 26)
+                .frame(width: 28)
             Text(title)
+                .font(.body.weight(.medium))
                 .foregroundStyle(.primary)
         }
-        .font(.title3.weight(.semibold))
-        .frame(minHeight: 42)
+        .frame(minHeight: 54)
     }
 
     private func playlistListRow(_ playlist: LocalPlaylist) -> some View {
