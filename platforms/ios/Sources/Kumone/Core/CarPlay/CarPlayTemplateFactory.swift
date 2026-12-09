@@ -392,8 +392,8 @@ enum CarPlayRecommendFeature {
     var detail: String {
         switch self {
         case .daily: return "根据你的口味生成"
-        case .fm: return "从喜欢的歌开始播放"
-        case .heartbeat: return "你的红心歌曲和相似推荐"
+        case .fm: return "根据 iMusic 收藏和听歌记录"
+        case .heartbeat: return "根据收藏和听歌记录推荐相似歌曲"
         }
     }
 

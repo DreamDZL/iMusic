@@ -316,6 +316,21 @@ final class LocalPlaylistStore: ObservableObject {
     private let key = "moumusic.localPlaylists.v1"
     private let favoritesKey = "imusic.localFavorites.v1"
     private let recentTracksKey = "imusic.recentTracks.v1"
+    #if os(iOS)
+    private let listeningHistoryKey = "imusic.radioListeningHistory.v1"
+    @Published private(set) var listeningHistory: [String]
+
+    var radioSeeds: [Track] {
+        LocalRadioRecommendations.seeds(favorites: favoriteTracks, recent: recentTracks,
+                                        listeningHistory: listeningHistory)
+    }
+
+    func recordQualifiedListen(_ track: Track) {
+        listeningHistory.insert(track.playbackKey, at: 0)
+        listeningHistory = Array(listeningHistory.prefix(100))
+        defaults.set(listeningHistory, forKey: listeningHistoryKey)
+    }
+    #endif
     /// Retained even after the one-time account-playlist migration completes,
     /// so users can recover the pre-sync copies or roll back the app version.
     private let lxSyncLegacyPlaylistBackupKey = "moumusic.localPlaylists.v1.lxSyncLegacyAccountCopiesBackup.v1"
@@ -323,6 +338,9 @@ final class LocalPlaylistStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        #if os(iOS)
+        listeningHistory = Array((defaults.stringArray(forKey: listeningHistoryKey) ?? []).prefix(100))
+        #endif
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         if let data = defaults.data(forKey: key) {

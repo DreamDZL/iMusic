@@ -1,16 +1,19 @@
 import SwiftUI
 
-/// 电台 tab, laid out like the system Radio page: one large station card that
-/// starts or controls personal radio, then live picks from the same feed.
-/// Nothing here is promotional filler; every tile comes from personal FM.
+/// The radio tab pairs continuous playback with a preview of recommended tracks.
 struct FMView: View {
     @EnvironmentObject private var player: PlayerService
+    #if !os(iOS)
     @EnvironmentObject private var account: AccountStore
-    @ObservedObject private var localLibrary = LocalPlaylistStore.shared
     @Environment(\.openLogin) private var openLogin
+    #endif
+    @ObservedObject private var localLibrary = LocalPlaylistStore.shared
     @State private var recommendations: [Track] = []
     @State private var isLoadingRecommendations = false
     @State private var recommendationError: String?
+    #if os(iOS)
+    @State private var recommendationRequest = UUID()
+    #endif
     /// Measured page width for the station card.
     @State private var pageWidth: CGFloat = 390
 
@@ -20,11 +23,15 @@ struct FMView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 stationCard
+                #if os(iOS)
+                recommendationSection
+                #else
                 if account.hasAuthCookie {
                     recommendationSection
                 } else {
                     loginPrompt
                 }
+                #endif
                 PlayerClearanceSpacer()
             }
             .padding(.top, 6)
@@ -33,6 +40,10 @@ struct FMView: View {
             pageWidth = width
         }
         .navigationTitle("电台")
+        #if os(iOS)
+        .task(id: localLibrary.radioSeeds) { await loadRecommendations() }
+        .refreshable { await loadRecommendations() }
+        #else
         .task(id: account.hasAuthCookie) {
             guard account.hasAuthCookie else {
                 recommendations = []
@@ -45,6 +56,7 @@ struct FMView: View {
             guard account.hasAuthCookie else { return }
             await loadRecommendations()
         }
+        #endif
     }
 
     private var nowPlaying: Track? {
@@ -62,11 +74,18 @@ struct FMView: View {
                 .foregroundStyle(.secondary)
             Text("iMusic 电台")
                 .font(.title3)
+            #if os(iOS)
+            Text("根据 iMusic 收藏和听歌记录推荐")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 8)
+            #else
             Text("按首页平台连续推荐好音乐")
                 .font(.title3)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .padding(.bottom, 8)
+            #endif
 
             ZStack(alignment: .bottomLeading) {
                 stationArtwork(width: width, height: height)
@@ -96,14 +115,27 @@ struct FMView: View {
                         Button {
                             player.startFM()
                         } label: {
-                            Image(systemName: "play.fill")
-                                .font(.title3)
-                                .foregroundStyle(.black)
-                                .frame(width: 48, height: 48)
-                                .background(.white, in: Circle())
+                            Group {
+                                #if os(iOS)
+                                if player.isStartingFM {
+                                    ProgressView().tint(.black)
+                                } else {
+                                    Image(systemName: "play.fill")
+                                }
+                                #else
+                                Image(systemName: "play.fill")
+                                #endif
+                            }
+                            .font(.title3)
+                            .foregroundStyle(.black)
+                            .frame(width: 48, height: 48)
+                            .background(.white, in: Circle())
                         }
                         .buttonStyle(.pressable)
                         .accessibilityLabel("开始播放电台")
+                        #if os(iOS)
+                        .disabled(player.isStartingFM)
+                        #endif
                     }
                 }
                 .foregroundStyle(.white)
@@ -145,6 +177,7 @@ struct FMView: View {
 
     private var stationControls: some View {
         HStack(spacing: 0) {
+            #if !os(iOS)
             Button {
                 player.fmTrash()
             } label: {
@@ -152,6 +185,7 @@ struct FMView: View {
             }
             .accessibilityLabel("不喜欢这首")
             .accessibilityHint("跳过当前歌曲")
+            #endif
 
             Button {
                 player.togglePlayPause()
@@ -195,12 +229,21 @@ struct FMView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 SectionHeader(title: "为你推荐")
+                #if os(iOS)
+                if recommendations.count > 6 && !isLoadingRecommendations {
+                    Button("换一批") {
+                        recommendations = Array(recommendations.dropFirst(6)) + Array(recommendations.prefix(6))
+                    }
+                    .tint(Theme.accent)
+                }
+                #else
                 if !recommendations.isEmpty, !isLoadingRecommendations {
                     Button("换一批") {
                         Task { await loadRecommendations() }
                     }
                     .tint(Theme.accent)
                 }
+                #endif
             }
 
             recommendationContent
@@ -214,6 +257,11 @@ struct FMView: View {
 
     @ViewBuilder
     private var recommendationContent: some View {
+        #if os(iOS)
+        let visible = Array(recommendations.prefix(6))
+        #else
+        let visible = recommendations
+        #endif
         if isLoadingRecommendations && recommendations.isEmpty {
             LazyVGrid(columns: gridColumns, spacing: 16) {
                 ForEach(0..<6, id: \.self) { _ in
@@ -239,14 +287,24 @@ struct FMView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if recommendations.isEmpty {
+            #if os(iOS)
+            Text("在 iMusic 收藏或播放歌曲后，电台会推荐相似音乐。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            #else
             Text("暂无可用的电台推荐")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            #endif
         } else {
             LazyVGrid(columns: gridColumns, spacing: 16) {
-                ForEach(Array(recommendations.enumerated()), id: \.offset) { _, item in
+                ForEach(visible, id: \.playbackKey) { item in
                     Button {
+                        #if os(iOS)
+                        player.playRadio(tracks: recommendations, startingAt: item)
+                        #else
                         player.play(tracks: recommendations, source: .none, startAt: item)
+                        #endif
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             CachedAsyncImage(url: item.album.picUrl?.resizedImageURL(300), animated: false)
@@ -274,6 +332,24 @@ struct FMView: View {
 
     @MainActor
     private func loadRecommendations() async {
+        #if os(iOS)
+        let seeds = localLibrary.radioSeeds
+        let request = UUID()
+        recommendationRequest = request
+        recommendations = []
+        recommendationError = nil
+        isLoadingRecommendations = !seeds.isEmpty
+        guard !seeds.isEmpty else { return }
+        defer { if request == recommendationRequest { isLoadingRecommendations = false } }
+        do {
+            let tracks = try await LocalRadioRecommendations.load(seeds: seeds)
+            guard !Task.isCancelled, request == recommendationRequest, seeds == localLibrary.radioSeeds else { return }
+            recommendations = tracks
+        } catch {
+            guard !Task.isCancelled, request == recommendationRequest, seeds == localLibrary.radioSeeds else { return }
+            recommendationError = error.localizedDescription
+        }
+        #else
         guard account.hasAuthCookie else { return }
         isLoadingRecommendations = true
         recommendationError = nil
@@ -288,8 +364,10 @@ struct FMView: View {
             recommendations = []
             recommendationError = error.localizedDescription
         }
+        #endif
     }
 
+    #if !os(iOS)
     private var loginPrompt: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionHeader(title: "为你推荐")
@@ -303,4 +381,5 @@ struct FMView: View {
         }
         .padding(.horizontal, Theme.Layout.contentInset)
     }
+    #endif
 }

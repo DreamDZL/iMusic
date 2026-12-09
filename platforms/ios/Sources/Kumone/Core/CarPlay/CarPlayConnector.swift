@@ -445,7 +445,7 @@ public final class CarPlayConnector: NSObject {
     /// Tap handler for the Recommend tab's top feature rows:
     /// - Daily → push the tracks list (reuses the Library tab's .daily entry)
     /// - Personal FM → start FM
-    /// - Heartbeat → use `likedSongsPlaylist` + `likedTrackIDs` to drive `intelligenceList` (same as HomeView)
+    /// - Heartbeat → use the same listening-based recommendations as Home.
     private func handleRecommendFeatureTap(_ feature: CarPlayRecommendFeature) {
         switch feature {
         case .daily:
@@ -453,39 +453,7 @@ public final class CarPlayConnector: NSObject {
         case .fm:
             PlayerService.shared.startFM()
         case .heartbeat:
-            startHeartbeatMode()
-        }
-    }
-
-    /// Heartbeat mode: pick one random liked track as a seed, then ask
-    /// `intelligenceList` for a similar queue. Copied from `HomeView.startHeartbeatMode`
-    /// so we don't have to expose HomeView to CarPlay.
-    private func startHeartbeatMode() {
-        let account = AccountStore.shared
-        guard let likedList = account.likedSongsPlaylist else {
-            ToastCenter.shared.show(String(localized: "未找到我喜欢的音乐"))
-            return
-        }
-        Task {
-            guard let seed = account.likedTrackIDs.randomElement() else {
-                ToastCenter.shared.show(String(localized: "先收藏一些喜欢的歌曲吧"))
-                return
-            }
-            do {
-                let tracks = try await NeteaseAPI.intelligenceList(songID: seed, playlistID: likedList.id)
-                guard !tracks.isEmpty else {
-                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用"))
-                    return
-                }
-                PlayerService.shared.play(
-                    tracks: tracks,
-                    source: .playlist(likedList.id),
-                    context: .heartbeat
-                )
-                ToastCenter.shared.show(String(localized: "已开启心动模式"))
-            } catch {
-                ToastCenter.shared.show(error.localizedDescription)
-            }
+            Task { await PlayerService.shared.playLocalHeartbeat() }
         }
     }
 

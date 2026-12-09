@@ -910,7 +910,7 @@ enum NeteaseAPI {
     }
 
     static func matchListeningTrack(_ track: ListeningTrackIdentity,
-                                    using cookies: NeteaseClient.ScopedCookies) async throws -> Int? {
+                                    using cookies: NeteaseClient.ScopedCookies?) async throws -> Int? {
         guard track.durationMS > 0, !track.artists.isEmpty else { return nil }
         let query = ([track.title] + track.artists).joined(separator: " ")
         let data = try await client.eapi("/cloudsearch/pc", [

@@ -653,7 +653,7 @@ struct HomeView: View {
                         FeatureCard(
                             eyebrow: String(localized: "电台"),
                             title: String(localized: "电台推荐"),
-                            subtitle: String(localized: "按首页平台连续播放推荐"),
+                            subtitle: radioSubtitle,
                             icon: "dot.radiowaves.left.and.right",
                             coverURL: (player.isFMMode ? player.currentTrack : nil)?
                                 .album.picUrl?.resizedImageURL(600),
@@ -664,16 +664,16 @@ struct HomeView: View {
                     }
                     .buttonStyle(.interactiveCard)
 
-                    if account.isLoggedIn {
+                    if showsHeartbeat {
                         Button {
                             startHeartbeatMode()
                         } label: {
                             FeatureCard(
                                 eyebrow: String(localized: "根据收藏"),
                                 title: String(localized: "心动模式"),
-                                subtitle: String(localized: "你的收藏和相似推荐"),
+                                subtitle: heartbeatSubtitle,
                                 icon: "heart.fill",
-                                coverURL: localLibrary.favoriteTracks.first?
+                                coverURL: (player.currentTrack ?? localLibrary.recentTracks.first ?? localLibrary.favoriteTracks.first)?
                                     .album.picUrl?.resizedImageURL(600),
                                 gradient: [Color(red: 0.85, green: 0.19, blue: 0.41),
                                            Color(red: 0.98, green: 0.42, blue: 0.34)],
@@ -692,9 +692,33 @@ struct HomeView: View {
         .compatScrollClipDisabled()
     }
 
+    private var radioSubtitle: String {
+        #if os(iOS)
+        String(localized: "根据 iMusic 收藏和听歌记录")
+        #else
+        String(localized: "按首页平台连续播放推荐")
+        #endif
+    }
+
+    private var showsHeartbeat: Bool {
+        #if os(iOS)
+        !localLibrary.favoriteTracks.isEmpty || !localLibrary.recentTracks.isEmpty
+        #else
+        account.isLoggedIn
+        #endif
+    }
+
+    private var heartbeatSubtitle: String {
+        #if os(iOS)
+        String(localized: "从收藏和听歌记录发现相似音乐")
+        #else
+        String(localized: "你的收藏和相似推荐")
+        #endif
+    }
+
     private func startHeartbeatMode() {
         #if os(iOS)
-        Task { await player.playNeteaseHeartbeat() }
+        Task { await player.playLocalHeartbeat() }
         #else
         guard let likedList = account.likedSongsPlaylist else { return }
         Task {

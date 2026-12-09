@@ -305,6 +305,21 @@ final class KumoneIOSUITests: XCTestCase {
     }
 
     @MainActor
+    func testRadioShowsIMusicRecommendationEntry() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-imusic-ui-testing"]
+        app.launch()
+
+        let radioTab = app.tabBars.buttons["电台"]
+        XCTAssertTrue(radioTab.waitForExistence(timeout: 15))
+        radioTab.tap()
+        XCTAssertTrue(app.navigationBars["电台"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["根据 iMusic 收藏和听歌记录推荐"].exists)
+        XCTAssertTrue(app.buttons["开始播放电台"].exists)
+        XCTAssertTrue(app.staticTexts["为你推荐"].exists)
+    }
+
+    @MainActor
     func testLibrarySyncEntryNavigatesFromLibrary() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-imusic-ui-testing"]

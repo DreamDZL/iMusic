@@ -78,6 +78,7 @@ jobs:
               -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLandscapeArtworkLyricsSelectionAndDownloadsEntry
               -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLibrarySyncEntryNavigatesFromLibrary
               -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRecommendedPlaylistBadgesDoNotChangeCoverLayout
+              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRadioShowsIMusicRecommendationEntry
             )
           fi
           xcodebuild test \

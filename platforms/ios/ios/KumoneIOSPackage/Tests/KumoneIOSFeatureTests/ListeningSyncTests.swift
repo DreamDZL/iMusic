@@ -14,12 +14,45 @@ import Testing
 }
 @Suite struct ListeningSyncTests {
     #if os(iOS)
-    @Test func heartbeatPrefersCurrentAndRecentNeteaseFavorites() {
-        let current = makeTrack(21, source: "tx")
-        let recent = [makeTrack(21, source: "kg"), makeTrack(22), makeTrack(23)]
-        #expect(PlayerService.heartbeatSeed(current: current, recent: recent, likedIDs: [21, 23]) == 23)
-        #expect(PlayerService.heartbeatSeed(current: makeTrack(21), recent: recent, likedIDs: [21, 23]) == 21)
-        #expect(PlayerService.heartbeatSeed(current: current, recent: recent, likedIDs: [21]) == nil)
+    @Test func radioUsesFavoritesFrequentListeningAndRecencyAcrossCatalogues() {
+        let qq = makeTrack(21, source: "tx")
+        let kugou = makeTrack(21, source: "kg")
+        let favoriteOnly = makeTrack(22)
+        let recentOnly = makeTrack(23)
+        let often = makeTrack(24)
+        let moreOften = makeTrack(25)
+        let seeds = LocalRadioRecommendations.seeds(
+            favorites: [qq, favoriteOnly],
+            recent: [recentOnly, qq, kugou, often, moreOften, makeTrack(26)],
+            listeningHistory: [often, often, moreOften, moreOften, moreOften].map(\.playbackKey)
+        )
+        #expect(seeds.map(\.playbackKey) == [qq, favoriteOnly, moreOften, often, recentOnly, kugou].map(\.playbackKey))
+    }
+
+    @Test func radioInterleavesBatchesAndExcludesEverySeedAndDuplicate() {
+        let batches = [
+            [makeTrack(3), makeTrack(2), makeTrack(4), makeTrack(3)],
+            [makeTrack(5), makeTrack(1), makeTrack(3), makeTrack(6)],
+        ]
+        let result = LocalRadioRecommendations.merge(batches, excluding: [1, 2])
+        #expect(result.map(\.id) == [3, 5, 4, 6])
+        #expect(result.allSatisfy { $0.source == "wy" })
+    }
+
+    @MainActor @Test func radioQualifiedListeningPersistsAcrossLaunchesWithoutAccount() throws {
+        let suite = "iMusic-radio-tests-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LocalPlaylistStore(defaults: defaults)
+        let frequentlyPlayed = makeTrack(7, source: "tx")
+        let mostRecent = makeTrack(7, source: "kg")
+        store.recordRecent(frequentlyPlayed)
+        store.recordQualifiedListen(frequentlyPlayed)
+        store.recordQualifiedListen(frequentlyPlayed)
+        store.recordRecent(mostRecent)
+        let restored = LocalPlaylistStore(defaults: defaults)
+        #expect(restored.radioSeeds.map(\.playbackKey) == [frequentlyPlayed, mostRecent].map(\.playbackKey))
+        #expect(restored.favoriteTracks.isEmpty)
     }
     #endif
 
