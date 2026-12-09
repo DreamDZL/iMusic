@@ -891,6 +891,7 @@ struct NowPlayingView: View {
 
                 lyricsColumn
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, landscape ? 0 : -16)
 
                 if hasLyricTranslation, landscape || lyricsControlsVisible {
                     HStack {
@@ -2158,9 +2159,17 @@ private struct QualityPickerPanel: View {
     private var probeKey: String {
         let trackKey = player.currentTrack?.playbackKey ?? ""
         #if os(iOS)
-        return "\(sources.configurationRevision)|\(trackKey)"
+        return "\(sources.configurationRevision)|\(trackKey)|\(usesOfflineFile)"
         #else
         return trackKey
+        #endif
+    }
+
+    private var usesOfflineFile: Bool {
+        #if os(iOS)
+        player.isPlayingLocalFile
+        #else
+        false
         #endif
     }
 
@@ -2171,11 +2180,12 @@ private struct QualityPickerPanel: View {
 
     private var options: [AudioQuality] {
         guard player.currentTrack != nil else { return [] }
-        let initial: [AudioQuality] = [.standard, .exhigh]
+        let initial: [AudioQuality] = [.hires, .lossless, .exhigh, .standard]
         let options = probed.flatMap { $0.isEmpty ? nil : $0 } ?? initial
         let requested = player.currentQuality
-        let served = player.servedQuality.flatMap { AudioQuality(lxType: $0) }
-        let names = Set((options + [requested] + [served].compactMap { $0 }).map(\.lxType))
+        let current = [player.servedQuality, player.requestedQuality]
+            .compactMap { $0 }.compactMap { AudioQuality(lxType: $0) }
+        let names = Set((options + [requested] + current).map(\.lxType))
         var seen = Set<String>()
         return AudioQuality.allCases.filter { names.contains($0.lxType) && seen.insert($0.lxType).inserted }
     }
@@ -2202,48 +2212,22 @@ private struct QualityPickerPanel: View {
                     Text("实际返回：\(AudioQuality(lxType: served)?.sourceDisplayName ?? served)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                } else if let requested = player.requestedQuality {
+                    Text("已请求：\(AudioQuality(lxType: requested)?.sourceDisplayName ?? requested) · 实际音质未确认")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 } else {
-                    Text("当前请求：\(player.currentQuality.sourceDisplayName) · 实际音质待确认")
+                    Text("偏好音质：\(player.currentQuality.sourceDisplayName)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
-                ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(options) { quality in
-                            Button {
-                                player.selectQuality(quality)
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Text(quality.sourceDisplayName)
-                                    Spacer()
-                                    if probed?.contains(where: { $0.lxType == quality.lxType }) != true {
-                                        Text("可尝试").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    if player.currentQuality.lxType == quality.lxType {
-                                        Image(systemName: "checkmark")
-                                            .accessibilityLabel("当前偏好")
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("playbackQuality-\(quality.lxType)")
-                        }
-                    }
-                }
-                .frame(height: min(CGFloat(options.count) * 46, max(50, maxHeight - 180)))
-
-                if probed == nil {
-                    ProgressView("正在检查音源支持的音质")
-                        .font(.caption)
-                } else if probed?.isEmpty == true {
-                    Text("音源未确认可用档位，仍可尝试切换")
+                if usesOfflineFile {
+                    Text("正在播放已下载的文件，音质由本地文件决定。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                } else {
+                    qualityOptions
                 }
             } else {
                 Text("未播放歌曲").foregroundStyle(.secondary)
@@ -2258,10 +2242,51 @@ private struct QualityPickerPanel: View {
         .accessibilityAction(.escape) { dismiss() }
         .task(id: probeKey) {
             let key = probeKey
-            guard player.currentTrack != nil else { return }
+            guard player.currentTrack != nil, !usesOfflineFile else { return }
             let qualities = await player.availableQualitiesForCurrentTrack()
             guard !Task.isCancelled, key == probeKey else { return }
             result = (key, qualities)
+        }
+    }
+
+    @ViewBuilder
+    private var qualityOptions: some View {
+        ScrollView {
+            VStack(spacing: 2) {
+                ForEach(options) { quality in
+                    Button {
+                        player.selectQuality(quality)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(quality.sourceDisplayName)
+                            Spacer()
+                            if probed?.contains(where: { $0.lxType == quality.lxType }) != true {
+                                Text("可尝试").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if player.currentQuality.lxType == quality.lxType {
+                                Image(systemName: "checkmark")
+                                    .accessibilityLabel("当前偏好")
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("playbackQuality-\(quality.lxType)")
+                }
+            }
+        }
+        .frame(height: min(CGFloat(options.count) * 46, max(50, maxHeight - 180)))
+
+        if probed == nil {
+            ProgressView("正在检查音源支持的音质")
+                .font(.caption)
+        } else if probed?.isEmpty == true {
+            Text("音源未确认可用档位，仍可尝试切换")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 }

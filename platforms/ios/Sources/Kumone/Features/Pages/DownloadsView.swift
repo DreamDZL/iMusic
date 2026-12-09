@@ -55,7 +55,7 @@ struct DownloadsView: View {
                                 Text("已下载 \(progress.completed) / \(batch.keys.count) 首")
                             }
                             if progress.active > 0 || progress.failed > 0 || progress.incomplete > 0 {
-                                Text("待完成 \(progress.active) · 失败 \(progress.failed) · 已中止 \(progress.incomplete)")
+                                Text("待完成 \(progress.active) · 失败 \(progress.failed) · 未完成 \(progress.incomplete)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -69,7 +69,10 @@ struct DownloadsView: View {
 
             if !active.isEmpty {
                 Section("下载队列") {
-                    ForEach(downloads.activeDownloads.values.sorted { $0.id < $1.id }) { item in
+                    ForEach(downloads.activeDownloads.values.sorted {
+                        if $0.isQueued != $1.isQueued { return !$0.isQueued }
+                        return $0.id < $1.id
+                    }) { item in
                         HStack {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(item.track.name)

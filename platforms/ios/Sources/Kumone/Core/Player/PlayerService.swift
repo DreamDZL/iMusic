@@ -373,6 +373,12 @@ final class PlayerService: ObservableObject {
 
     var currentQuality: AudioQuality { SettingsManager.shared.audioQuality }
 
+    #if os(iOS)
+    var isPlayingLocalFile: Bool {
+        (engine.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true
+    }
+    #endif
+
     func availableQualitiesForCurrentTrack() async -> [AudioQuality] {
         guard let track = currentTrack else { return [] }
 #if os(iOS)

@@ -22,6 +22,7 @@ final class DownloadManager: NSObject, ObservableObject {
         let id: String
         let track: Track
         let requestedQuality: AudioQuality
+        let showsResultToast: Bool
         var fraction: Double? = nil
         var isQueued = true
     }
@@ -112,11 +113,12 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     @discardableResult
-    private func enqueue(_ track: Track, quality: AudioQuality) -> Bool {
+    private func enqueue(_ track: Track, quality: AudioQuality, showsResultToast: Bool = true) -> Bool {
         let key = track.playbackKey
         guard activeDownloads[key] == nil else { return false }
         failedDownloads[key] = nil
-        activeDownloads[key] = ActiveDownload(id: key, track: track, requestedQuality: quality)
+        activeDownloads[key] = ActiveDownload(id: key, track: track, requestedQuality: quality,
+                                              showsResultToast: showsResultToast)
         pendingKeys.append(key)
         return true
     }
@@ -170,17 +172,17 @@ final class DownloadManager: NSObject, ObservableObject {
                         throw DownloadError.invalidAudio
                     }
                     try Task.checkCancellation()
-                    let item = Record(id: key, track: normalized, quality: resolved.quality,
-                                      qualityVerified: resolved.qualityIsVerified,
-                                      fileName: fileName, createdAt: Date())
-                    let updated = [item] + records.filter { $0.id != key }
+                    let record = Record(id: key, track: normalized, quality: resolved.quality,
+                                        qualityVerified: resolved.qualityIsVerified,
+                                        fileName: fileName, createdAt: Date())
+                    let updated = [record] + records.filter { $0.id != key }
                     try save(updated)
                     records = updated
                 } catch {
                     try? FileManager.default.removeItem(at: destination)
                     throw error
                 }
-                ToastCenter.shared.show("已下载 \(normalized.name)")
+                if item.showsResultToast { ToastCenter.shared.show("已下载 \(normalized.name)") }
             } catch {
                 guard !Task.isCancelled else { return }
                 let message: String
@@ -193,7 +195,7 @@ final class DownloadManager: NSObject, ObservableObject {
                 }
                 failedDownloads[key] = FailedDownload(id: key, track: normalized,
                                                      quality: requestedQuality, message: message)
-                ToastCenter.shared.show(message)
+                if item.showsResultToast { ToastCenter.shared.show(message) }
             }
         }
         tasks[key] = task
@@ -214,7 +216,7 @@ final class DownloadManager: NSObject, ObservableObject {
         }
         let quality = SettingsManager.shared.audioQuality
         for track in tracks where !saved.contains(track.playbackKey) {
-            enqueue(track, quality: quality)
+            enqueue(track, quality: quality, showsResultToast: false)
         }
         ToastCenter.shared.show("已加入歌单下载队列")
         startPendingDownloads()
