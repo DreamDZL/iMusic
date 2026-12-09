@@ -13,30 +13,76 @@ struct TrackDownloadAction: View {
     }
 }
 
+struct PlaylistDownloadAction: View {
+    let title: String
+    let tracks: [Track]
+    var isComplete = true
+
+    var body: some View {
+        Button {
+            DownloadManager.shared.downloadBatch(tracks, title: title)
+        } label: {
+            Label(isComplete ? "下载整个歌单" : "下载已加载歌曲", systemImage: "arrow.down.circle")
+        }
+        .disabled(tracks.isEmpty)
+        .accessibilityIdentifier("downloadPlaylist")
+    }
+}
+
 struct DownloadsView: View {
     @ObservedObject private var downloads = DownloadManager.shared
     @EnvironmentObject private var player: PlayerService
     @State private var pendingRemoval: DownloadManager.Record?
 
     var body: some View {
-        List {
-            if downloads.records.isEmpty, downloads.activeDownloads.isEmpty, downloads.failedDownloads.isEmpty {
+        let saved = Set(downloads.records.map(\.id))
+        let active = Set(downloads.activeDownloads.keys)
+        let failed = Set(downloads.failedDownloads.keys)
+        return List {
+            if downloads.records.isEmpty, active.isEmpty, failed.isEmpty, downloads.batches.isEmpty {
                 ContentUnavailableView("尚无下载", systemImage: "arrow.down.circle",
                                        description: Text("从歌曲的更多操作菜单下载音乐，即可离线播放。"))
                     .listRowSeparator(.hidden)
             }
 
-            if !downloads.activeDownloads.isEmpty {
-                Section("正在下载") {
+            if !downloads.batches.isEmpty {
+                Section("歌单进度") {
+                    ForEach(downloads.batches) { batch in
+                        let progress = batch.progress(saved: saved, active: active, failed: failed)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(batch.title).font(.headline)
+                            ProgressView(value: Double(progress.completed), total: Double(batch.keys.count)) {
+                                Text("已下载 \(progress.completed) / \(batch.keys.count) 首")
+                            }
+                            if progress.active > 0 || progress.failed > 0 || progress.incomplete > 0 {
+                                Text("待完成 \(progress.active) · 失败 \(progress.failed) · 已中止 \(progress.incomplete)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button("隐藏进度") { downloads.dismissBatch(batch) }
+                        }
+                    }
+                }
+            }
+
+            if !active.isEmpty {
+                Section("下载队列") {
                     ForEach(downloads.activeDownloads.values.sorted { $0.id < $1.id }) { item in
                         HStack {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(item.track.name)
                                 if let fraction = item.fraction {
-                                    ProgressView(value: fraction)
-                                        .accessibilityLabel("下载进度")
+                                    ProgressView(value: fraction) {
+                                        Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+                                            .font(.caption.monospacedDigit())
+                                    }
+                                    .accessibilityLabel("下载进度")
+                                } else if item.isQueued {
+                                    Text("等待下载").font(.caption).foregroundStyle(.secondary)
                                 } else {
-                                    ProgressView("正在准备下载")
+                                    ProgressView("正在准备或下载")
                                         .font(.caption)
                                 }
                             }

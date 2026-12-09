@@ -104,6 +104,9 @@ struct NowPlayingView: View {
                 // An intrinsically-wide child must not stretch the controls
                 // and push them off-screen.
                 .frame(width: geo.size.width, height: geo.size.height)
+                #if os(iOS)
+                .accessibilityHidden(showQualityPicker)
+                #endif
             }
         }
         #if os(macOS)
@@ -181,11 +184,34 @@ struct NowPlayingView: View {
             motionFrameRate.stop()
             #endif
         }
-        .sheet(isPresented: $showQualityPicker) {
-            QualityPickerSheet()
-                .environmentObject(player)
-                .environmentObject(settings)
+        #if os(iOS)
+        .overlay {
+            if showQualityPicker {
+                GeometryReader { geometry in
+                    ZStack {
+                        Color.black.opacity(0.28)
+                            .ignoresSafeArea()
+                            .onTapGesture { showQualityPicker = false }
+                            .accessibilityHidden(true)
+
+                        QualityPickerPanel(maxHeight: geometry.size.height - 24) {
+                            showQualityPicker = false
+                        }
+                        .frame(maxWidth: min(340, geometry.size.width - 32))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .transition(.opacity)
+            }
         }
+        .animation(reduceMotion ? nil : AppAnimation.quick, value: showQualityPicker)
+        #else
+        .sheet(isPresented: $showQualityPicker) {
+            QualityPickerPanel(maxHeight: 450) { showQualityPicker = false }
+                .frame(width: 340)
+                .padding()
+        }
+        #endif
         .sheet(isPresented: $showComments) {
             if let track = player.currentTrack {
                 SongCommentsSheet(track: track)
@@ -1846,7 +1872,7 @@ struct NowPlayingView: View {
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 24) {
+                        LazyVStack(alignment: .leading, spacing: 12) {
                             Color.clear.frame(height: geometry.size.height * 0.06)
                             ForEach(lyrics.lines) { line in
                                 bigLyricLine(line, isActive: line.id == activeIndex)
@@ -1854,9 +1880,9 @@ struct NowPlayingView: View {
                             }
                             Color.clear.frame(height: geometry.size.height * 0.78)
                         }
-                        // The trailing room absorbs the sung line's 6% scale
-                        // without changing the shared leading margin.
-                        .padding(.trailing, 24)
+                        // Keep the full highlight inside the scroll viewport.
+                        .padding(.horizontal, 6)
+                        .padding(.trailing, 18)
                     }
                     .coordinateSpace(name: "synchronizedLyrics")
                     .accessibilityIdentifier("synchronizedLyricsScrollView")
@@ -1999,12 +2025,10 @@ struct NowPlayingView: View {
         // Render-only emphasis keeps adjacent lyric lines from reflowing.
         .scaleEffect(isActive ? Self.activeLyricScale : 1, anchor: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 8)
-        .background {
-            RoundedRectangle(cornerRadius: Theme.Radius.standard)
-                .fill(.white.opacity(selected ? 0.16 : 0))
-                .padding(.horizontal, -8)
-        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+        .background(.white.opacity(selected ? 0.16 : 0),
+                    in: RoundedRectangle(cornerRadius: Theme.Radius.standard))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -2122,100 +2146,122 @@ private struct ActiveTimedLyric: View {
     }
 }
 
-private struct QualityPickerSheet: View {
+private struct QualityPickerPanel: View {
+    let maxHeight: CGFloat
+    let dismiss: () -> Void
     @EnvironmentObject private var player: PlayerService
-    @Environment(\.dismiss) private var dismiss
-    @State private var available: [AudioQuality] = []
-    @State private var loading = true
+    #if os(iOS)
+    @ObservedObject private var sources = LXSourceStore.shared
+    #endif
+    @State private var result: (key: String, qualities: [AudioQuality])?
+
+    private var probeKey: String {
+        let trackKey = player.currentTrack?.playbackKey ?? ""
+        #if os(iOS)
+        return "\(sources.configurationRevision)|\(trackKey)"
+        #else
+        return trackKey
+        #endif
+    }
+
+    private var probed: [AudioQuality]? {
+        guard result?.key == probeKey else { return nil }
+        return result?.qualities
+    }
+
+    private var options: [AudioQuality] {
+        guard player.currentTrack != nil else { return [] }
+        let initial: [AudioQuality] = [.standard, .exhigh]
+        let options = probed.flatMap { $0.isEmpty ? nil : $0 } ?? initial
+        let requested = player.currentQuality
+        let served = player.servedQuality.flatMap { AudioQuality(lxType: $0) }
+        let names = Set((options + [requested] + [served].compactMap { $0 }).map(\.lxType))
+        var seen = Set<String>()
+        return AudioQuality.allCases.filter { names.contains($0.lxType) && seen.insert($0.lxType).inserted }
+    }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section("当前歌曲") {
-                    Text(player.currentTrack?.name ?? "未播放歌曲")
-                        .lineLimit(2)
-                    Text("可用音质会随当前平台和音源变化")
-                        .font(.footnote)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("播放音质", systemImage: "waveform")
+                    .font(.headline)
+                Spacer()
+                Button(action: dismiss) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭音质选择")
+                .accessibilityIdentifier("dismissPlaybackQuality")
+            }
+
+            if let track = player.currentTrack {
+                Text(track.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                if let served = player.servedQuality {
+                    Text("实际返回：\(AudioQuality(lxType: served)?.sourceDisplayName ?? served)")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                    if let servedQuality = player.servedQuality, !servedQuality.isEmpty {
-                        Label {
-                            Text("实际返回音质：\(AudioQuality(lxType: servedQuality)?.sourceDisplayName ?? servedQuality)。如果音源不支持所选音质，已自动降级。")
-                        } icon: {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                        }
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                    } else if player.currentTrack != nil, !player.isResolvingSource {
-                        Label("当前请求：\(player.requestedQuality.flatMap { AudioQuality(lxType: $0)?.sourceDisplayName } ?? player.currentQuality.sourceDisplayName)。音源未提供实际音质信息。",
-                              systemImage: "info.circle")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
+                } else {
+                    Text("当前请求：\(player.currentQuality.sourceDisplayName) · 实际音质待确认")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
-                if !available.isEmpty {
-                    Section("选择音质") {
-                        ForEach(available) { quality in
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(options) { quality in
                             Button {
                                 player.selectQuality(quality)
                                 dismiss()
                             } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(quality.sourceDisplayName)
-                                            .font(.body.weight(.medium))
-                                        if quality.isPlatformSpecific {
-                                            Text("由当前播放来源实时探测，最终以返回地址为准")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
+                                HStack(spacing: 8) {
+                                    Text(quality.sourceDisplayName)
                                     Spacer()
-                                    if player.currentQuality == quality {
+                                    if probed?.contains(where: { $0.lxType == quality.lxType }) != true {
+                                        Text("可尝试").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if player.currentQuality.lxType == quality.lxType {
                                         Image(systemName: "checkmark")
-                                            .foregroundStyle(Theme.accent)
+                                            .accessibilityLabel("当前偏好")
                                     }
                                 }
+                                .padding(.horizontal, 8)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
-                            .foregroundStyle(.primary)
-                            .frame(minHeight: 44)
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("playbackQuality-\(quality.lxType)")
                         }
                     }
-                } else if !loading {
-                    Section("选择音质") {
-                        Text("当前音源没有返回可用音质，请检查音源是否支持该平台。")
-                            .foregroundStyle(.secondary)
-                    }
                 }
+                .frame(height: min(CGFloat(options.count) * 46, max(50, maxHeight - 180)))
 
-                if loading {
-                    ProgressView("正在读取音源支持的音质")
-                }
-
-                Section {
-                    Text("如果选定音质不可用，会按已启用的第三方音源和可用档位回退。")
-                        .font(.footnote)
+                if probed == nil {
+                    ProgressView("正在检查音源支持的音质")
+                        .font(.caption)
+                } else if probed?.isEmpty == true {
+                    Text("音源未确认可用档位，仍可尝试切换")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-            }
-            .navigationTitle("播放音质")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
+            } else {
+                Text("未播放歌曲").foregroundStyle(.secondary)
             }
         }
-        .task(id: player.currentTrack?.playbackKey) {
-            let key = player.currentTrack?.playbackKey
-            loading = true
-            available = []
-            let result = await player.availableQualitiesForCurrentTrack()
-            guard !Task.isCancelled, key == player.currentTrack?.playbackKey else { return }
-            available = result
-            loading = false
+        .padding(16)
+        .environment(\.colorScheme, .dark)
+        .foregroundStyle(.white)
+        .compatGlass(in: RoundedRectangle(cornerRadius: 24))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("playbackQualityPanel")
+        .accessibilityAction(.escape) { dismiss() }
+        .task(id: probeKey) {
+            let key = probeKey
+            guard player.currentTrack != nil else { return }
+            let qualities = await player.availableQualitiesForCurrentTrack()
+            guard !Task.isCancelled, key == probeKey else { return }
+            result = (key, qualities)
         }
     }
 }
@@ -3897,6 +3943,7 @@ struct NowPlayingScrubber: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("选择播放音质，当前为\(qualityDisplayName)")
+                    .accessibilityIdentifier("playbackQualityBadge")
                 }
                 Spacer()
                 Text(showsRemainingTime

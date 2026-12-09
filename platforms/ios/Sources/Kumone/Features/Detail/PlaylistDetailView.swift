@@ -155,6 +155,17 @@ struct PlaylistDetailView: View {
         .navigationTitle(model.detail?.name ?? String(localized: "歌单"))
         #else
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let detail = model.detail, !model.tracks.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        PlaylistDownloadAction(title: detail.name, tracks: model.tracks, isComplete: model.hasCompleteTracks)
+                    } label: {
+                        Label("下载选项", systemImage: "arrow.down.circle")
+                    }
+                }
+            }
+        }
         #endif
         .task(id: playlistID) {
             await model.load()

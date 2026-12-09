@@ -324,10 +324,13 @@ struct HomeView: View {
     @ObservedObject private var localLibrary = LocalPlaylistStore.shared
     /// Measured page width, used to size the portrait feature cards.
     @State private var shelfWidth: CGFloat = 390
+    @ScaledMetric(relativeTo: .subheadline) private var coverCaptionHeight: CGFloat = 70
+    @ScaledMetric(relativeTo: .subheadline) private var recentCaptionHeight: CGFloat = 42
+    private let feedSectionSpacing: CGFloat = 20
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
+            VStack(alignment: .leading, spacing: feedSectionSpacing) {
                 featureCards
                 if !localLibrary.recentTracks.isEmpty {
                     recentTracksShelf
@@ -395,7 +398,7 @@ struct HomeView: View {
     }
 
     private var recentTracksShelf: some View {
-        Shelf(title: "最近播放", rowHeight: Theme.Layout.coverShelfHeight) {
+        Shelf(title: "最近播放", rowHeight: Theme.Layout.cardSize + recentCaptionHeight) {
             ForEach(Array(localLibrary.recentTracks.prefix(12)), id: \.playbackKey) { track in
                 Button {
                     player.play(
@@ -439,7 +442,7 @@ struct HomeView: View {
     @ViewBuilder
     private var standardHomeBody: some View {
         if IOSUITestMode.isEnabled && ProcessInfo.processInfo.arguments.contains("-imusic-test-home-covers") {
-            Shelf(title: "推荐歌单", rowHeight: Theme.Layout.coverShelfHeight) {
+            Shelf(title: "推荐歌单", rowHeight: Theme.Layout.cardSize + coverCaptionHeight) {
                 CoverCardBody(coverURL: nil, title: "带播放量的歌单", playCount: 128_000)
                 CoverCardBody(coverURL: nil, title: "无播放量的歌单", subtitle: "推荐歌单测试")
             }
@@ -483,9 +486,9 @@ struct HomeView: View {
     private var lxLoadedBody: some View {
         // The active platform is shown by the toolbar filter, so the feed
         // does not repeat it as an extra coloured heading row.
-        LazyVStack(alignment: .leading, spacing: 30) {
+        LazyVStack(alignment: .leading, spacing: feedSectionSpacing) {
             if !model.lxRecommendPlaylists.isEmpty {
-                Shelf(title: "推荐歌单", rowHeight: Theme.Layout.coverShelfHeight) {
+                Shelf(title: "推荐歌单", rowHeight: Theme.Layout.cardSize + coverCaptionHeight) {
                     ForEach(model.lxRecommendPlaylists.prefix(12)) { playlist in
                         lxPlaylistCard(playlist)
                     }
@@ -539,9 +542,9 @@ struct HomeView: View {
     }
 
     private var loadedBody: some View {
-        LazyVStack(alignment: .leading, spacing: 30) {
+        LazyVStack(alignment: .leading, spacing: feedSectionSpacing) {
             if !model.recommendPlaylists.isEmpty {
-                Shelf(title: "推荐歌单", rowHeight: Theme.Layout.coverShelfHeight) {
+                Shelf(title: "推荐歌单", rowHeight: Theme.Layout.cardSize + coverCaptionHeight) {
                     ForEach(Array(model.recommendPlaylists.prefix(12).enumerated()), id: \.element.id) { index, playlist in
                         playlistCard(playlist)
                             .staggeredAppearance(index: index, id: "home-rec-\(playlist.id)")
@@ -897,6 +900,7 @@ struct CoverCardBody: View {
     var subtitle: String?
     var playCount: Int = 0
     var size: CGFloat = Theme.Layout.cardSize
+    var customArtwork: (() -> AnyView)? = nil
     var onPlay: (() -> Void)?
 
     @State private var isHovering = false
@@ -947,12 +951,18 @@ struct CoverCardBody: View {
     @ViewBuilder
     private var artwork: some View {
         if flexibleWidth {
-            CachedAsyncImage(url: coverURL)
-                .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: .infinity)
+            Color.clear.aspectRatio(1, contentMode: .fit).overlay { cover }
+        } else {
+            cover.frame(width: size, height: size)
+        }
+    }
+
+    @ViewBuilder
+    private var cover: some View {
+        if let customArtwork {
+            customArtwork()
         } else {
             CachedAsyncImage(url: coverURL)
-                .frame(width: size, height: size)
         }
     }
 }

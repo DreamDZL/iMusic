@@ -22,7 +22,23 @@ final class DownloadManager: NSObject, ObservableObject {
         let id: String
         let track: Track
         let requestedQuality: AudioQuality
-        var fraction: Double?
+        var fraction: Double? = nil
+        var isQueued = true
+    }
+
+    struct Batch: Identifiable {
+        let id = UUID()
+        let title: String
+        let keys: Set<String>
+
+        func progress(saved: Set<String>, active: Set<String>, failed: Set<String>)
+            -> (completed: Int, active: Int, failed: Int, incomplete: Int) {
+            let completed = keys.intersection(saved)
+            let pending = keys.subtracting(completed).intersection(active)
+            let failures = keys.subtracting(completed).subtracting(pending).intersection(failed)
+            return (completed.count, pending.count, failures.count,
+                    keys.count - completed.count - pending.count - failures.count)
+        }
     }
 
     struct FailedDownload: Identifiable {
@@ -40,6 +56,10 @@ final class DownloadManager: NSObject, ObservableObject {
 
     @Published private(set) var failedDownloads: [String: FailedDownload] = [:]
 
+    @Published private(set) var batches: [Batch] = []
+
+    private var pendingKeys: [String] = []
+    private static let simultaneousDownloads = 3
     private var transferTasks: [String: URLSessionDownloadTask] = [:]
     private var tasks: [String: Task<Void, Never>] = [:]
     private var continuations: [Int: CheckedContinuation<(URL, URLResponse), Error>] = [:]
@@ -86,23 +106,44 @@ final class DownloadManager: NSObject, ObservableObject {
             ToastCenter.shared.show("歌曲已经下载")
             return
         }
-        guard tasks[key] == nil else { return }
+        guard enqueue(normalized, quality: quality ?? SettingsManager.shared.audioQuality) else { return }
+        ToastCenter.shared.show("已加入下载队列")
+        startPendingDownloads()
+    }
+
+    @discardableResult
+    private func enqueue(_ track: Track, quality: AudioQuality) -> Bool {
+        let key = track.playbackKey
+        guard activeDownloads[key] == nil else { return false }
         failedDownloads[key] = nil
+        activeDownloads[key] = ActiveDownload(id: key, track: track, requestedQuality: quality)
+        pendingKeys.append(key)
+        return true
+    }
 
-        let requestedQuality = quality ?? SettingsManager.shared.audioQuality
-        activeDownloads[key] = ActiveDownload(id: key, track: normalized,
-                                              requestedQuality: requestedQuality,
-                                              fraction: nil)
-        ToastCenter.shared.show("正在解析并下载 \(normalized.name)")
+    private func startPendingDownloads() {
+        while tasks.count < Self.simultaneousDownloads, !pendingKeys.isEmpty {
+            let key = pendingKeys.removeFirst()
+            guard let item = activeDownloads[key] else { continue }
+            activeDownloads[key]?.isQueued = false
+            start(item)
+        }
+    }
 
+    private func start(_ item: ActiveDownload) {
+        let key = item.id
+        let normalized = item.track
+        let requestedQuality = item.requestedQuality
         let task = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.activeDownloads[key] = nil
                 self.transferTasks[key] = nil
                 self.tasks[key] = nil
+                self.startPendingDownloads()
             }
             do {
+                try Task.checkCancellation()
                 let resolved = try await LXUserAPIService.shared.resolveDownloadMusicURL(
                     for: normalized, quality: requestedQuality.rawValue)
                 try Task.checkCancellation()
@@ -158,8 +199,29 @@ final class DownloadManager: NSObject, ObservableObject {
         tasks[key] = task
     }
 
-    func downloadBatch(_ tracks: [Track], quality: AudioQuality) {
-        for track in tracks { download(track, quality: quality) }
+    func downloadBatch(_ tracks: [Track], title: String) {
+        let tracks = tracks.map { $0.normalizedForLXPlayback() }
+        let keys = Set(tracks.map(\.playbackKey))
+        let saved = Set(records.filter { FileManager.default.fileExists(atPath: $0.fileURL.path) }.map(\.id))
+        guard !keys.isEmpty else { return }
+        guard !keys.isSubset(of: saved) else {
+            ToastCenter.shared.show("歌单歌曲已下载")
+            return
+        }
+
+        if !batches.contains(where: { $0.keys == keys }) {
+            batches.append(Batch(title: title, keys: keys))
+        }
+        let quality = SettingsManager.shared.audioQuality
+        for track in tracks where !saved.contains(track.playbackKey) {
+            enqueue(track, quality: quality)
+        }
+        ToastCenter.shared.show("已加入歌单下载队列")
+        startPendingDownloads()
+    }
+
+    func dismissBatch(_ batch: Batch) {
+        batches.removeAll { $0.id == batch.id }
     }
 
     func availableQualities(for track: Track) async -> [AudioQuality] {
@@ -173,7 +235,12 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     func cancel(_ download: ActiveDownload) {
-        tasks[download.id]?.cancel()
+        if let task = tasks[download.id] {
+            task.cancel()
+        } else {
+            pendingKeys.removeAll { $0 == download.id }
+            activeDownloads[download.id] = nil
+        }
     }
 
     func dismissFailure(_ download: FailedDownload) {

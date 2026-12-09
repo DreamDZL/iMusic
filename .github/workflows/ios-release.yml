@@ -74,7 +74,11 @@ jobs:
           xcrun simctl bootstatus "$destination_id" -b
           ui_tests=(-only-testing:KumoneIOSUITests)
           if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
-            ui_tests=(-only-testing:KumoneIOSUITests/KumoneIOSUITests/testLandscapeArtworkLyricsSelectionAndDownloadsEntry)
+            ui_tests=(
+              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLandscapeArtworkLyricsSelectionAndDownloadsEntry
+              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLibrarySyncEntryNavigatesFromLibrary
+              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRecommendedPlaylistBadgesDoNotChangeCoverLayout
+            )
           fi
           xcodebuild test \
             -project KumoneIOS.xcodeproj \

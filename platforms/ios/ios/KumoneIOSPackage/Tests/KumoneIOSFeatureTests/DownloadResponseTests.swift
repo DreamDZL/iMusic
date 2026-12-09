@@ -20,6 +20,15 @@ final class DownloadResponseTests: XCTestCase {
         XCTAssertTrue(DownloadManager.isCompleteAudio(length: 30, expected: 0))
     }
 
+    func testPlaylistProgressCountsExistingDownloadsFailuresAndCancellation() {
+        let batch = DownloadManager.Batch(title: "Playlist", keys: ["saved", "active", "failed", "cancelled"])
+        let progress = batch.progress(saved: ["saved", "outside"], active: ["active", "saved"], failed: ["failed", "active"])
+        XCTAssertEqual(progress.completed, 1)
+        XCTAssertEqual(progress.active, 1)
+        XCTAssertEqual(progress.failed, 1)
+        XCTAssertEqual(progress.incomplete, 1)
+    }
+
     func testRejectsPartialErrorAndOversizedDownloads() throws {
         for (status, mime, size) in [(206, "audio/mp4", 4096), (200, "application/json", 4096),
                                      (200, "audio/mpeg", Int(DownloadManager.maximumFileSize) + 1),

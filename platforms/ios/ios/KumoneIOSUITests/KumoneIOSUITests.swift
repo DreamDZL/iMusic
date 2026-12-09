@@ -163,8 +163,8 @@ final class KumoneIOSUITests: XCTestCase {
             }
             if destination.tab == "资料库" {
                 XCTAssertTrue(
-                    app.staticTexts["我的播放列表"].waitForExistence(timeout: 5),
-                    "The library should keep its playlists section visible even when it is empty"
+                    app.descendants(matching: .any)["libraryPlaylists"].firstMatch.waitForExistence(timeout: 5),
+                    "The library should expose its playlists category even when empty"
                 )
             }
             if destination.tab == "新发现" {
@@ -315,12 +315,13 @@ final class KumoneIOSUITests: XCTestCase {
         libraryTab.tap()
         XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
 
-        let syncEntry = app.buttons["librarySyncEntry"]
-        XCTAssertTrue(syncEntry.waitForExistence(timeout: 5), "The library should expose its LX sync entry")
-        for _ in 0..<2 where !syncEntry.isHittable {
-            app.swipeUp()
-        }
-        XCTAssertTrue(syncEntry.isHittable, "The LX sync entry should be reachable with at most two swipes")
+        let more = app.buttons["libraryMoreOptions"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let syncEntry = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "librarySyncEntry", "同步资料库"
+        )).firstMatch
+        XCTAssertTrue(syncEntry.waitForExistence(timeout: 5))
         syncEntry.tap()
 
         XCTAssertTrue(
@@ -704,6 +705,18 @@ final class KumoneIOSUITests: XCTestCase {
         app.launchArguments = ["-imusic-ui-testing", "-imusic-ui-player-fixture"]
         app.launch()
         app.tabBars.buttons["资料库"].tap()
+        let playlists = app.descendants(matching: .any)["libraryPlaylists"].firstMatch
+        XCTAssertTrue(playlists.waitForExistence(timeout: 10))
+        for title in ["艺人", "专辑", "歌曲", "最近添加"] {
+            XCTAssertTrue(app.staticTexts[title].firstMatch.isHittable)
+        }
+        playlists.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["libraryLikedSongs"].firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars["播放列表"].buttons.firstMatch.tap()
+        let libraryScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        libraryScreenshot.name = "iMusic-library-categories"
+        libraryScreenshot.lifetime = .keepAlways
+        add(libraryScreenshot)
         let downloads = app.descendants(matching: .any)["libraryDownloads"].firstMatch
         XCTAssertTrue(downloads.waitForExistence(timeout: 10))
         downloads.tap()
@@ -712,6 +725,15 @@ final class KumoneIOSUITests: XCTestCase {
         let miniPlayer = app.buttons["miniPlayerOpenNowPlaying"]
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 10))
         miniPlayer.tap()
+        let qualityBadge = app.buttons["playbackQualityBadge"].firstMatch
+        XCTAssertTrue(qualityBadge.waitForExistence(timeout: 5))
+        qualityBadge.tap()
+        XCTAssertTrue(app.buttons["playbackQuality-128k"].waitForExistence(timeout: 2))
+        let qualityScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        qualityScreenshot.name = "iMusic-player-quality-panel"
+        qualityScreenshot.lifetime = .keepAlways
+        add(qualityScreenshot)
+        app.buttons["dismissPlaybackQuality"].tap()
         XCUIDevice.shared.orientation = .landscapeLeft
         let window = app.windows.firstMatch
         let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -732,6 +754,8 @@ final class KumoneIOSUITests: XCTestCase {
         XCTAssertLessThan(artwork.frame.maxX, scroll.frame.minX)
         let nextLine = app.descendants(matching: .any)["synchronizedLyric-4"].firstMatch
         XCTAssertTrue(nextLine.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(nextLine.frame.minX, scroll.frame.minX + 2, "Selection starts inside the viewport")
+        XCTAssertLessThan(nextLine.frame.maxX, scroll.frame.maxX, "Selection ends inside the viewport")
         nextLine.tap()
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in nextLine.isSelected }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)

@@ -102,6 +102,17 @@ struct LXPlaylistDetailView: View {
         }
         .navigationTitle(model.detail?.name ?? "歌单")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let detail = model.detail, !detail.tracks.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        PlaylistDownloadAction(title: detail.name, tracks: detail.tracks, isComplete: detail.isTrackListComplete)
+                    } label: {
+                        Label("下载选项", systemImage: "arrow.down.circle")
+                    }
+                }
+            }
+        }
         .task(id: "\(source.rawValue)|\(playlistID)") {
             await model.load(source: source, playlistID: playlistID)
         }
