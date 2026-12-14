@@ -34,10 +34,10 @@ struct IOSUpdateLogSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private let items: [(String, String, String)] = [
-        ("person.crop.circle", "账号同步", "顶部切换网易云与 QQ，分别管理登录、刷新和歌单副本；QQ 私人目录补充加密账号标识。"),
-        ("waveform", "第三方音源", "在线播放和下载仅使用启用的 LX 音源；未报告实际音质时显示请求档位。"),
-        ("text.bubble", "逐句歌词", "只通过歌词按钮切页；无操作 3 秒隐藏控制，点下半屏唤出，滚动浏览后才能点歌词定位。"),
-        ("checklist", "批量操作", "收藏歌曲和歌单详情的批量删除支持全选与取消全选。"),
+        ("arrow.down.circle", "离线播放", "下载单曲或整张歌单，在「资料库 → 已下载」查看进度、补全歌曲。左滑歌单可移除下载，保留单独下载和其他歌单共用的歌曲。"),
+        ("dot.radiowaves.left.and.right", "听你喜欢的歌", "每日推荐、心动模式和电台会参考你的收藏和收听记录。长按电台推荐卡片，可查看推荐原因或减少推荐。"),
+        ("music.note.list", "播放器与资料库", "改进横屏布局、歌词高亮和音质切换。轻点播放页星标，即可在资料库的「收藏」中找到歌曲。"),
+        ("clock.arrow.circlepath", "备份与恢复", "在设置中导出配置和歌单，或从最近 3 份本地自动备份中恢复。卸载前请把备份另存到「文件」App。"),
     ]
 
     var body: some View {

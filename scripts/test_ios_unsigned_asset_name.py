@@ -21,7 +21,7 @@ class UnsignedAssetNameTests(unittest.TestCase):
         self.assertIn('--expected-version "$RELEASE_VERSION"', steps['Inspect IPA contents']['run'])
         self.assertIn('--expected-bundle-id com.dreamzl.imusic.ios', steps['Inspect IPA contents']['run'])
         config = (root / 'platforms/ios/ios/Config/Shared.xcconfig').read_text(encoding='utf-8')
-        self.assertIn('MARKETING_VERSION = 2.1\n', config)
+        self.assertIn('MARKETING_VERSION = 2.2\n', config)
         self.assertIn('PRODUCT_BUNDLE_IDENTIFIER = com.dreamzl.imusic.ios\n', config)
 
 
