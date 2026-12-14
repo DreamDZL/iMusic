@@ -736,6 +736,18 @@ final class KumoneIOSUITests: XCTestCase {
         capture.name = "iMusic-downloaded-playlist-scroll"
         capture.lifetime = .keepAlways
         add(capture)
+        app.swipeDown()
+        let remove = app.buttons["removeDownloadedPlaylist"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        app.buttons["取消"].firstMatch.tap()
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        let confirm = app.buttons["确认移除"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["尚无下载"].waitForExistence(timeout: 10))
+        XCTAssertFalse(playlist.exists)
     }
 
     func testLandscapeArtworkLyricsSelectionAndDownloadsEntry() {

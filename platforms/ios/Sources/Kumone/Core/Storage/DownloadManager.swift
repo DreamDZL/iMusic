@@ -70,6 +70,11 @@ final class DownloadManager: NSObject, ObservableObject {
         func includesAsSingle(_ id: String, grouped: Set<String>) -> Bool {
             singles.contains(id) || !grouped.contains(id)
         }
+
+        func exclusiveKeys(of batch: Batch) -> Set<String> {
+            let shared = playlists.filter { $0.id != batch.id }.flatMap(\.trackKeys)
+            return batch.keys.subtracting(singles).subtracting(shared)
+        }
     }
 
     static let shared = DownloadManager()
@@ -118,19 +123,25 @@ final class DownloadManager: NSObject, ObservableObject {
         guard pendingSave == nil else { return }
         pendingSave = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
-            if !Task.isCancelled { self?.persistQueue() }
+            guard !Task.isCancelled else { return }
+            self?.pendingSave = nil
+            self?.persistQueue()
         }
     }
 
-    private func persistQueue() {
-        pendingSave?.cancel()
-        pendingSave = nil
+    @discardableResult private func persistQueue(excluding removed: Set<String> = []) -> Bool {
         let running = tasks.keys.sorted() + pendingKeys
-        let ordered = (running + failedDownloads.keys.sorted()).compactMap { jobs[$0] }
+        let ordered = (running + failedDownloads.keys.sorted()).filter { !removed.contains($0) }.compactMap { jobs[$0] }
         do {
             let snapshot = QueueSnapshot(jobs: ordered, batchTracks: batchTracks)
             try JSONEncoder().encode(snapshot).write(to: Self.queueURL, options: .atomic)
-        } catch { ToastCenter.shared.show("无法保存下载队列，请检查可用空间") }
+            pendingSave?.cancel()
+            pendingSave = nil
+            return true
+        } catch {
+            ToastCenter.shared.show("无法保存下载队列，请检查可用空间")
+            return false
+        }
     }
 
     private func restoreQueue() {
@@ -439,23 +450,71 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     func delete(_ record: Record) {
-        guard !IOSUITestMode.isEnabled, records.contains(record) else { return }
+        guard !IOSUITestMode.isEnabled, records.contains(record), persistQueue(),
+              removeFiles(keys: [record.id]) else { return }
+        if singleKeys.contains(record.id) {
+            _ = saveCollections(batches, singles: singleKeys.subtracting([record.id]))
+        }
+    }
+
+    @discardableResult func deleteBatch(id: String) -> Bool {
+        guard let batch = batches.first(where: { $0.id == id }) else { return false }
+        let remaining = batches.filter { $0.id != id }
+        let keys = Collections(playlists: batches, singles: singleKeys).exclusiveKeys(of: batch)
+        if IOSUITestMode.isEnabled {
+            batches = remaining
+            records.removeAll { keys.contains($0.id) }
+            indexRecords()
+            return true
+        }
+        // Commit cancellations before deleting files so a restart cannot requeue them.
+        guard persistQueue(excluding: keys) else { return false }
+        pendingKeys.removeAll { keys.contains($0) }
+        for key in keys {
+            tasks[key]?.cancel()
+            if tasks[key] == nil { activeDownloads[key] = nil }
+            jobs[key] = nil
+            failedDownloads[key] = nil
+        }
+        guard removeFiles(keys: keys), saveCollections(remaining, singles: singleKeys) else { return false }
+        let grouped = Set(remaining.flatMap(\.trackKeys))
+        batchTracks = batchTracks.filter { grouped.contains($0.key) }
         persistQueue()
+        return true
+    }
+
+    private func removeFiles(keys: Set<String>) -> Bool {
+        let updated = records.filter { !keys.contains($0.id) }
+        guard updated.count != records.count else { return true }
+        let files = records.filter { keys.contains($0.id) }.map(\.fileURL)
         do {
-            let updated = records.filter { $0.id != record.id }
-            let staged = record.fileURL.appendingPathExtension("removing")
-            let exists = FileManager.default.fileExists(atPath: record.fileURL.path)
-            if exists { try FileManager.default.moveItem(at: record.fileURL, to: staged) }
-            do { try save(updated) }
-            catch {
-                if exists { try FileManager.default.moveItem(at: staged, to: record.fileURL) }
-                throw error
-            }
+            try Self.stageRemoval(files) { try save(updated) }
             records = updated
             indexRecords()
-            if exists { try FileManager.default.removeItem(at: staged) }
+            return true
         } catch {
             ToastCenter.shared.show("无法更新下载记录，请重试")
+            return false
+        }
+    }
+
+    static func stageRemoval(_ files: [URL], commit: () throws -> Void) throws {
+        let manager = FileManager.default
+        var staged: [URL] = []
+        do {
+            for file in files where manager.fileExists(atPath: file.path) {
+                let temporary = file.appendingPathExtension("removing")
+                try manager.moveItem(at: file, to: temporary)
+                staged.append(temporary)
+            }
+            try commit()
+        } catch {
+            for file in staged { try? manager.moveItem(at: file, to: file.deletingPathExtension()) }
+            throw error
+        }
+        // recoverDeletions retries leftover files on launch after a committed removal.
+        for file in staged {
+            try? manager.removeItem(at: file)
         }
     }
 

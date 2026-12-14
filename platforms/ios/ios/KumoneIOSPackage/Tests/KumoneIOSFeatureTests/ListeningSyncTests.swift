@@ -52,6 +52,28 @@ import Testing
         #expect(BackupHistory.snapshots(in: directory) == files)
     }
 
+    @MainActor @Test func removingPlaylistKeepsSinglesAndSharedFilesAndRollsBackOnFailure() throws {
+        let batch = DownloadManager.Batch(id: "a", title: "A", coverURL: nil, trackKeys: ["1", "2", "3", "4"])
+        let other = DownloadManager.Batch(id: "b", title: "B", coverURL: nil, trackKeys: ["2", "5"])
+        let lists = DownloadManager.Collections(playlists: [batch, other], singles: ["3"])
+        let keys = lists.exclusiveKeys(of: batch)
+        #expect(keys == Set(["1", "4"]))
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: directory) }
+        let files = batch.trackKeys.map { directory.appendingPathComponent($0) }
+        for file in files { try Data([1]).write(to: file) }
+        let targets = files.filter { keys.contains($0.lastPathComponent) }
+        #expect(throws: CocoaError.self) {
+            try DownloadManager.stageRemoval(targets) { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+        #expect(files.allSatisfy { manager.fileExists(atPath: $0.path) })
+        try DownloadManager.stageRemoval(targets) {}
+        let kept = try manager.contentsOfDirectory(atPath: directory.path).sorted()
+        #expect(kept == ["2", "3"])
+    }
+
     @Test func interruptedDeletionFollowsCommittedManifest() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -15,6 +15,7 @@ struct TrackDownloadAction: View {
 
 struct DownloadsView: View {
     @ObservedObject private var downloads = DownloadManager.shared
+    @State private var pendingBatch: DownloadManager.Batch?
 
     var body: some View {
         let saved = downloads.savedKeys
@@ -63,6 +64,7 @@ struct DownloadsView: View {
                         }
                         .accessibilityIdentifier("downloadBatch-\(batch.id)")
                         .swipeActions(allowsFullSwipe: false) {
+                            Button("移除下载", systemImage: "trash", role: .destructive) { pendingBatch = batch }
                             if progress.failed + progress.incomplete > 0 {
                                 Button("补全缺失歌曲", systemImage: "arrow.down.circle") { downloads.complete(batch) }
                                     .tint(Theme.accent)
@@ -121,6 +123,23 @@ struct DownloadsView: View {
         }
         .listStyle(.plain)
         .navigationTitle("已下载")
+        .batchRemovalDialog($pendingBatch)
+    }
+}
+
+private extension View {
+    func batchRemovalDialog(_ selection: Binding<DownloadManager.Batch?>, onRemoved: @escaping () -> Void = {}) -> some View {
+        confirmationDialog("移除歌单下载？", isPresented: Binding(
+            get: { selection.wrappedValue != nil },
+            set: { if !$0 { selection.wrappedValue = nil } }
+        ), titleVisibility: .visible, presenting: selection.wrappedValue) { batch in
+            Button("确认移除", role: .destructive) {
+                if DownloadManager.shared.deleteBatch(id: batch.id) { onRemoved() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { batch in
+            Text("将移除《\(batch.title)》的离线列表、专属文件和下载任务。保留原歌单、单独下载和其他歌单共用的歌曲。")
+        }
     }
 }
 
@@ -144,10 +163,12 @@ private struct DownloadedTrackList: View {
     @ObservedObject private var downloads = DownloadManager.shared
     @EnvironmentObject private var player: PlayerService
     @State private var pendingRemoval: DownloadManager.Record?
+    @State private var pendingBatch: DownloadManager.Batch?
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let batch = downloads.batches.first { $0.id == batchID }
-        let records = batch.map { downloads.records(for: $0) } ?? downloads.singleRecords
+        let records = batch.map { downloads.records(for: $0) } ?? (batchID == nil ? downloads.singleRecords : [])
         let tracks = records.map(\.track)
         return List {
             if records.isEmpty {
@@ -188,7 +209,12 @@ private struct DownloadedTrackList: View {
             if let batch, !batch.keys.isSubset(of: downloads.savedKeys) {
                 Button("继续下载", systemImage: "arrow.down.circle") { downloads.complete(batch) }
             }
+            if let batch {
+                Button("移除歌单下载", systemImage: "trash") { pendingBatch = batch }
+                    .accessibilityIdentifier("removeDownloadedPlaylist")
+            }
         }
+        .batchRemovalDialog($pendingBatch) { dismiss() }
         .confirmationDialog("移除此歌曲的下载？", isPresented: Binding(
             get: { pendingRemoval != nil },
             set: { if !$0 { pendingRemoval = nil } }
