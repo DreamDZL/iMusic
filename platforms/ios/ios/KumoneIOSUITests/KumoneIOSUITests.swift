@@ -740,10 +740,17 @@ final class KumoneIOSUITests: XCTestCase {
         let remove = app.buttons["removeDownloadedPlaylist"].firstMatch
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         remove.tap()
-        app.buttons["取消"].firstMatch.tap()
+        let confirm = app.buttons["确认移除"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        if app.buttons["取消"].firstMatch.exists {
+            app.buttons["取消"].firstMatch.tap()
+        } else {
+            // Toolbar popovers on iOS 27 use the surrounding region for cancellation.
+            app.otherElements["PopoverDismissRegion"].firstMatch.tap()
+        }
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         remove.tap()
-        let confirm = app.buttons["确认移除"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
         XCTAssertTrue(app.staticTexts["尚无下载"].waitForExistence(timeout: 10))
