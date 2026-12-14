@@ -346,7 +346,7 @@ struct LikedSongsView: View {
                             source: .none,
                             selectedTrackKeys: isSelectingFavorites ? $selectedFavoriteKeys : nil
                         )
-                        .padding(.horizontal, Theme.Layout.contentInset - 10)
+                        .padding(TrackRow.playlistInsets)
                     }
                 }
 
@@ -743,7 +743,7 @@ struct LocalPlaylistDetailView: View {
                             },
                             selectedTrackKeys: isSelectingTracks ? $selectedTrackKeys : nil
                         )
-                        .padding(.horizontal, Theme.Layout.contentInset - 10)
+                        .padding(TrackRow.playlistInsets)
                     }
                 }
                 .padding(.vertical, Theme.Layout.contentInset)

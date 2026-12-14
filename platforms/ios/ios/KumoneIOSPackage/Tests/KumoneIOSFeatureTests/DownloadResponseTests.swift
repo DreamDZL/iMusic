@@ -4,6 +4,15 @@ import XCTest
 @testable import KumoneCore
 
 final class DownloadResponseTests: XCTestCase {
+    @MainActor
+    func testDownloadedRowsUsePlaylistMarginsWithoutExtraVerticalSpace() {
+        let insets = TrackRow.playlistInsets
+        XCTAssertEqual(insets.top, 0)
+        XCTAssertEqual(insets.bottom, 0)
+        XCTAssertEqual(insets.leading + 10, Theme.Layout.contentInset)
+        XCTAssertEqual(insets.trailing, insets.leading)
+    }
+
     private let url = URL(string: "https://fixture.invalid/track")!
 
     func testAcceptsCompleteAudioAndUsesServerFormat() throws {

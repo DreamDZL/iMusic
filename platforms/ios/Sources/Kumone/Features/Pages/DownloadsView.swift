@@ -148,13 +148,16 @@ private struct DownloadedTrackList: View {
                         preservesArtwork: true
                     )
                 }
-                .padding(.vertical, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
                 .listRowInsets(.init())
                 .listRowSeparator(.hidden)
                 ForEach(Array(records.enumerated()), id: \.element.id) { index, record in
-                    TrackRow(track: record.track, index: index + 1, style: .compact) {
+                    TrackRow(track: record.track, index: index + 1, showsSeparator: index < records.count - 1) {
                         player.play(tracks: tracks, source: .none, startAt: record.track)
                     }
+                    .listRowInsets(TrackRow.playlistInsets)
+                    .listRowSeparator(.hidden)
                     .swipeActions(allowsFullSwipe: false) {
                         Button("移除下载", systemImage: "trash", role: .destructive) { pendingRemoval = record }
                     }
@@ -163,6 +166,7 @@ private struct DownloadedTrackList: View {
             PlayerClearanceSpacer().listRowSeparator(.hidden)
         }
         .listStyle(.plain)
+        .listRowSpacing(0)
         .navigationTitle(batch?.title ?? "已下载的单曲列表")
         .confirmationDialog("移除此歌曲的下载？", isPresented: Binding(
             get: { pendingRemoval != nil },

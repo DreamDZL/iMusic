@@ -12,6 +12,11 @@ enum TrackRowStyle {
 // MARK: - Row
 
 struct TrackRow: View {
+    static var playlistInsets: EdgeInsets {
+        let margin = Theme.Layout.contentInset - 10
+        return EdgeInsets(top: 0, leading: margin, bottom: 0, trailing: margin)
+    }
+
     let track: Track
     let index: Int
     var style: TrackRowStyle = .full

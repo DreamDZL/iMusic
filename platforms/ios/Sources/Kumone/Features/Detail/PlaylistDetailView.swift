@@ -137,7 +137,7 @@ struct PlaylistDetailView: View {
                             removableFromPlaylistID: isOwnPlaylist ? playlistID : nil,
                             onRemoved: { model.remove($0) }
                         )
-                        .padding(.horizontal, Theme.Layout.contentInset - 10)
+                        .padding(TrackRow.playlistInsets)
                     }
 
                 } else if model.isLoading {
