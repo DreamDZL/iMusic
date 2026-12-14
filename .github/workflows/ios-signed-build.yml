@@ -195,7 +195,7 @@ jobs:
             [[ "$profile_suffix" == "$bundle_id" ]]
           }
 
-          app_bundle_id='com.jiajia2222.imusic.ios'
+          app_bundle_id='com.dreamzl.imusic.ios'
           if ! profile_allows_bundle "$application_id" "$app_bundle_id"; then
             echo "The app profile does not match $app_bundle_id (profile: $application_id)." >&2
             exit 1
@@ -285,7 +285,7 @@ jobs:
             <key>signingCertificate</key><string>$IMUSIC_EXPORT_CERTIFICATE</string>
             <key>teamID</key><string>$IMUSIC_TEAM_ID</string>
             <key>provisioningProfiles</key><dict>
-              <key>com.jiajia2222.imusic.ios</key><string>$IMUSIC_APP_PROVISIONING_PROFILE</string>
+              <key>com.dreamzl.imusic.ios</key><string>$IMUSIC_APP_PROVISIONING_PROFILE</string>
             </dict>
           </dict></plist>
           EOF
@@ -315,7 +315,7 @@ jobs:
           actual_bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info_plist")"
           if [[ "$actual_marketing_version" != "$IMUSIC_EXPECTED_MARKETING_VERSION" || \
                 "$actual_build_version" != "$IMUSIC_EXPECTED_BUILD_VERSION" || \
-                "$actual_bundle_id" != 'com.jiajia2222.imusic.ios' ]]; then
+                "$actual_bundle_id" != 'com.dreamzl.imusic.ios' ]]; then
             echo 'The signed IPA version, build number, or bundle identifier does not match the expected values.' >&2
             exit 1
           fi

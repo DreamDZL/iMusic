@@ -282,7 +282,7 @@ final class LXSyncService: ObservableObject {
     private var libraryObserver: NSObjectProtocol?
     private var networkMonitor: NWPathMonitor?
     private var networkMonitorGeneration = 0
-    private let networkQueue = DispatchQueue(label: "com.jiajia2222.imusic.lx-sync-network")
+    private let networkQueue = DispatchQueue(label: "com.dreamzl.imusic.ios.lx-sync-network")
     private var hadNetworkPath: Bool?
     private var userRequestedDisconnect = false
     private var didFinishListSync = false

@@ -10,7 +10,7 @@ import Security
 /// user supplied; this class only implements the LX 2.0 host protocol.
 @MainActor
 final class LXUserAPIService: ObservableObject {
-    private let logger = Logger(subsystem: "com.jiajia2222.imusic.ios", category: "LXSource")
+    private let logger = Logger(subsystem: "com.dreamzl.imusic.ios", category: "LXSource")
     struct ResolvedURL {
         let url: URL
         let quality: String
@@ -152,7 +152,7 @@ final class LXUserAPIService: ObservableObject {
 
         let js = JSContext()
         js?.exceptionHandler = { _, exception in
-            if let exception { Logger(subsystem: "com.jiajia2222.imusic.ios", category: "LXSource.Script").error("JavaScript exception: \(exception.toString(), privacy: .private)") }
+            if let exception { Logger(subsystem: "com.dreamzl.imusic.ios", category: "LXSource.Script").error("JavaScript exception: \(exception.toString(), privacy: .private)") }
         }
         context = js
         installHostFunctions(in: js!)
@@ -546,7 +546,7 @@ final class LXUserAPIService: ObservableObject {
 
     private func installHostFunctions(in js: JSContext) {
         let consoleLog: @convention(block) (String) -> Void = { message in
-            Logger(subsystem: "com.jiajia2222.imusic.ios", category: "LXSource.Script").debug("\(message, privacy: .private)")
+            Logger(subsystem: "com.dreamzl.imusic.ios", category: "LXSource.Script").debug("\(message, privacy: .private)")
         }
         let console = JSValue(newObjectIn: js)
         console?.setObject(consoleLog, forKeyedSubscript: "log" as NSString)

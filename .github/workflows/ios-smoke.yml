@@ -67,7 +67,7 @@ jobs:
           xcrun simctl boot "$SIMULATOR_ID" || true
           xcrun simctl bootstatus "$SIMULATOR_ID" -b
           xcrun simctl install "$SIMULATOR_ID" smoke-build/Build/Products/Debug-iphonesimulator/iMusic.app
-          xcrun simctl launch "$SIMULATOR_ID" com.jiajia2222.imusic.ios
+          xcrun simctl launch "$SIMULATOR_ID" com.dreamzl.imusic.ios
 
       - name: Export UI test attachments for visual diagnosis
         if: always()

@@ -22,7 +22,7 @@
     </array>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
     <array>
-        <string>com.jiajia2222.imusic.provider-refresh</string>
+        <string>com.dreamzl.imusic.ios.provider-refresh</string>
     </array>
     <key>UIFileSharingEnabled</key>
     <true/>

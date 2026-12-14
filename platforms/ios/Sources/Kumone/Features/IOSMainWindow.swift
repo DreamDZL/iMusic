@@ -788,7 +788,7 @@ struct IOSLibraryView: View {
 
 /// Observe the native controller while forwarding SwiftUI's delegate behavior.
 /// Forward all existing delegate behavior, including SwiftUI's selection work.
-private struct NativeTabReselectionObserver: UIViewControllerRepresentable {
+struct NativeTabReselectionObserver: UIViewControllerRepresentable {
     var onReselect: () -> Void
 
     func makeUIViewController(context: Context) -> Observer {
@@ -801,13 +801,14 @@ private struct NativeTabReselectionObserver: UIViewControllerRepresentable {
     }
 
     static func dismantleUIViewController(_ controller: Observer, coordinator: ()) {
-        controller.uninstall()
+        controller.dismantle()
     }
 
     final class Observer: UIViewController, UITabBarControllerDelegate {
         var onReselect: () -> Void
         private weak var observed: UITabBarController?
         private weak var originalDelegate: (any UITabBarControllerDelegate)?
+        private var dismantled = false
 
         init(onReselect: @escaping () -> Void) {
             self.onReselect = onReselect
@@ -829,15 +830,25 @@ private struct NativeTabReselectionObserver: UIViewControllerRepresentable {
         func installWhenReady() {
             // SwiftUI may finish containment after the representable update.
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.parent != nil else { return }
+                guard let self, !self.dismantled, self.parent != nil else { return }
                 var root: UIViewController = self
                 while let parent = root.parent { root = parent }
-                guard let tabs = self.findTabs(in: root), tabs.delegate !== self else { return }
-                self.uninstall()
-                self.originalDelegate = tabs.delegate
-                self.observed = tabs
-                tabs.delegate = self
+                if let tabs = self.findTabs(in: root) { self.install(on: tabs) }
             }
+        }
+
+        func install(on tabs: UITabBarController) {
+            guard !dismantled, tabs.delegate !== self else { return }
+            uninstall()
+            // SwiftUI can overlap two observers when the mini player appears.
+            // Never forward to another observer, even during a second handoff.
+            if let previous = tabs.delegate as? Observer {
+                originalDelegate = previous.originalDelegate
+            } else {
+                originalDelegate = tabs.delegate
+            }
+            observed = tabs
+            tabs.delegate = self
         }
 
         private func findTabs(in controller: UIViewController) -> UITabBarController? {
@@ -845,7 +856,12 @@ private struct NativeTabReselectionObserver: UIViewControllerRepresentable {
             return controller.children.lazy.compactMap { self.findTabs(in: $0) }.first
         }
 
-        func uninstall() {
+        func dismantle() {
+            dismantled = true
+            uninstall()
+        }
+
+        private func uninstall() {
             if let observed, observed.delegate === self {
                 observed.delegate = originalDelegate
             }

@@ -166,7 +166,7 @@ jobs:
             exit 1
           fi
           bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
-          if [[ "$bundle_id" != "com.jiajia2222.imusic.ios" ]]; then
+          if [[ "$bundle_id" != "com.dreamzl.imusic.ios" ]]; then
             echo "Bundle identifier mismatch: $bundle_id" >&2
             exit 1
           fi
@@ -205,7 +205,7 @@ jobs:
           python3 ../../../scripts/verify_ios_ipa.py \
             "dist/imusic_ios_${RELEASE_VERSION}.ipa" \
             --expected-version "$RELEASE_VERSION" \
-            --expected-bundle-id com.jiajia2222.imusic.ios
+            --expected-bundle-id com.dreamzl.imusic.ios
 
       - name: Upload IPA
         uses: actions/upload-artifact@v6

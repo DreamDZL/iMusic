@@ -248,7 +248,7 @@ final class LyricsCursor: ObservableObject {
 @MainActor
 final class PlayerService: ObservableObject {
     static let shared = PlayerService()
-    private let logger = Logger(subsystem: "com.jiajia2222.imusic.ios", category: "Playback")
+    private let logger = Logger(subsystem: "com.dreamzl.imusic.ios", category: "Playback")
 
     // MARK: - Observable state
 
