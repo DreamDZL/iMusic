@@ -211,16 +211,16 @@ struct LocalPlaylistsView: View {
     }
 
     private func libraryRow(_ title: LocalizedStringKey, icon: String) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 13) {
             Image(systemName: icon)
-                .font(.title2.weight(.medium))
-                .foregroundStyle(Theme.accent)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.primary)
                 .frame(width: 28)
             Text(title)
                 .font(.body.weight(.medium))
                 .foregroundStyle(.primary)
         }
-        .frame(minHeight: 54)
+        .frame(minHeight: 52)
     }
 
     private func playlistListRow(_ playlist: LocalPlaylist) -> some View {

@@ -334,6 +334,7 @@ final class KumoneIOSUITests: XCTestCase {
         XCTAssertTrue(syncEntry.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(syncEntry.frame.height, 50,
                                     "Library navigation rows should retain a comfortable tap target")
+        XCTAssertLessThanOrEqual(syncEntry.frame.height, 54)
         syncEntry.tap()
 
         XCTAssertTrue(
@@ -727,6 +728,13 @@ final class KumoneIOSUITests: XCTestCase {
         XCTAssertTrue(app.buttons["playlistShuffle"].exists)
         XCTAssertTrue(app.buttons["playlistPlay"].exists)
         XCTAssertTrue(app.buttons["downloadPlaylist"].exists)
+        XCTAssertEqual(app.buttons["playlistPlay"].frame.width, 160, accuracy: 2)
+        XCTAssertEqual(app.buttons["playlistShuffle"].frame.width, 48, accuracy: 2)
+        XCTAssertEqual(app.buttons["downloadPlaylist"].frame.width, 48, accuracy: 2)
+        let buttons = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        buttons.name = "iMusic-playlist-buttons"
+        buttons.lifetime = .keepAlways
+        add(buttons)
         app.navigationBars["收藏"].buttons["资料库"].tap()
         let libraryScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         libraryScreenshot.name = "iMusic-library-categories"

@@ -271,6 +271,7 @@ private struct CollectionPlaybackButtons: View {
     let onDownload: (() -> Void)?
     let downloadLabel: LocalizedStringKey
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 48
+    @ScaledMetric(relativeTo: .body) private var playWidth: CGFloat = 160
 
     var body: some View {
         HStack(spacing: 14) {
@@ -290,7 +291,7 @@ private struct CollectionPlaybackButtons: View {
                 sideButton("arrow.down", title: downloadLabel, id: "downloadPlaylist", action: onDownload)
             }
         }
-        .frame(maxWidth: min(height * (onDownload == nil ? 4.65 : 5.92), 440))
+        .frame(maxWidth: playWidth + (height + 14) * (onDownload == nil ? 1 : 2))
     }
 
     private func sideButton(_ icon: String, title: LocalizedStringKey, id: String,
