@@ -257,6 +257,7 @@ struct NativeNowPlayingCover<Content: View>: UIViewControllerRepresentable {
         private var interaction = false
         private var interactionEnding = false
         private var rebound: UIViewPropertyAnimator?
+        private var pullDistance: CGFloat = 0
         private var collapseGeometry: PlayerCollapseGeometry?
         private weak var collapseWindow: UIWindow?
         private var artworkSource = NativeNowPlayingArtworkSource()
@@ -419,6 +420,7 @@ struct NativeNowPlayingCover<Content: View>: UIViewControllerRepresentable {
             let reduced = UIAccessibility.isReduceMotionEnabled
             if reduced { finishArtworkFlight() }
             let pose = geometry.pose(translation: translation, reduceMotion: reduced)
+            pullDistance = translation
             guard let transform = NativeNowPlayingCoordinates.transform(pose.transform, from: window, to: superview) else {
                 cancelInteraction()
                 host?.cancelDismissPan()
@@ -497,7 +499,7 @@ struct NativeNowPlayingCover<Content: View>: UIViewControllerRepresentable {
             frameRate.request()
             let animator = UIAccessibility.isReduceMotionEnabled
                 ? UIViewPropertyAnimator(duration: 0.22, curve: .easeOut)
-                : UIViewPropertyAnimator(duration: 0.40,
+                : UIViewPropertyAnimator(duration: NowPlayingPresentationMetrics.reboundDuration(pull: pullDistance),
                                          dampingRatio: NowPlayingPresentationMetrics.transitionSpringDamping)
             rebound = animator
             let artwork = artworkFlight

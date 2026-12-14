@@ -210,8 +210,8 @@ struct LXSyncMusicInfo: Codable, Equatable, Identifiable {
         guard let value else { return 0 }
         let components = value.split(separator: ":").compactMap { Int($0) }
         guard !components.isEmpty else { return 0 }
-        let seconds = components.suffix(2).reduce(0) { $0 * 60 + $1 }
-        return seconds * 1_000
+        let seconds = components.suffix(2).reduce(0.0) { $0 * 60 + Double($1) }
+        return seconds > 0 ? Int(exactly: seconds * 1_000) ?? 0 : 0
     }
 }
 

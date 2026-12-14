@@ -218,6 +218,34 @@ import Testing
 }
 
 #if os(iOS)
+@MainActor @Test func restoreIsRepeatableAndDiagnosticsExcludeUserContent() throws {
+    let suite = "restore-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let absent = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let key = "moumusic.localPlaylists.v1"
+    let saved = LocalPlaylist(name: "private-playlist")
+    defaults.set(try JSONEncoder().encode([saved]), forKey: key)
+    defaults.set("lossless", forKey: "settings.audioQuality")
+    let data = try LibraryBackup.export(defaults: defaults, sourcesURL: absent,
+                                        downloadsURL: absent, collectionsURL: absent)
+    let local = LocalPlaylist(name: "local")
+    defaults.set(try JSONEncoder().encode([local]), forKey: key)
+    defaults.set("standard", forKey: "settings.audioQuality")
+    let backup = try LibraryRestore.Contents(data)
+    try backup.merge(defaults: defaults, sourcesURL: absent)
+    try backup.merge(defaults: defaults, sourcesURL: absent)
+    let store = LocalPlaylistStore(defaults: defaults)
+    #expect(store.playlists.map(\.id) == [local.id, saved.id])
+    #expect(defaults.string(forKey: "settings.audioQuality") == "lossless")
+    #expect(throws: LibraryRestore.Failure.self) { try LibraryRestore(data: Data("{}".utf8)) }
+    for _ in 0..<55 { PlaybackDiagnostics.record(.mediaFailed, defaults: defaults) }
+    let report = try PlaybackDiagnostics.export(defaults: defaults)
+    let json = try #require(JSONSerialization.jsonObject(with: report) as? [String: Any])
+    #expect((json["events"] as? [String])?.count == 50)
+    #expect(!String(decoding: report, as: UTF8.self).contains("private-playlist"))
+}
+
 @Test func libraryBackupIncludesLocalDataAndPreferencesWithoutCredentials() throws {
     let suite = "iMusic-backup-tests-\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))

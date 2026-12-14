@@ -3,12 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum LibraryBackup {
-    static func export(defaults: UserDefaults = .standard, now: Date = .now,
-                       sourcesURL: URL = LXSourceStore.fileURL,
-                       downloadsURL: URL = DownloadManager.manifestURL,
-                       collectionsURL: URL = DownloadManager.collectionsURL) throws -> Data {
-        // Allowlist app settings. Copying the defaults domain could expose legacy credentials.
-        let preferences = [
+    static let preferences = [
             "settings.audioQuality", "settings.playbackSourceMode", "settings.appearance",
             "settings.showLyricsTranslation", "settings.showLyricsRomaji", "settings.lyricsAnnotation",
             "settings.lyricsDisplayStyle", "settings.volume", "settings.fmMode", "settings.enableUnblock",
@@ -16,10 +11,14 @@ enum LibraryBackup {
             "settings.homeRecommendationPlatform", "settings.sourcePlatformFallback",
             "player.repeat", "player.shuffle", "player.volume", "player.playbackRate"
         ]
-        let equalizer = [
+    static let equalizer = [
             "moumusic.equalizer.enabled", "moumusic.equalizer.bandGains", "moumusic.equalizer.preset",
             "moumusic.equalizer.customPresetName", "moumusic.equalizer.preampGain"
         ]
+    static func export(defaults: UserDefaults = .standard, now: Date = .now,
+                       sourcesURL: URL = LXSourceStore.fileURL,
+                       downloadsURL: URL = DownloadManager.manifestURL,
+                       collectionsURL: URL = DownloadManager.collectionsURL) throws -> Data {
         func values(for keys: [String]) -> [String: Any] {
             keys.reduce(into: [:]) { $0[$1] = defaults.object(forKey: $1) }
         }
@@ -85,7 +84,7 @@ struct LibraryBackupDocument: FileDocument {
         return try LibraryBackupDocument(data: LibraryBackup.export())
     }
 
-    private init(data: Data) {
+    init(data: Data) {
         self.data = data
     }
 

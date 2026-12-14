@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var preparingBackup = false
     @State private var backupDocument: LibraryBackupDocument?
     @State private var backupError: String?
+    @State private var exportName = "iMusic-完整备份"
 #endif
     @State private var cacheSize = "计算中…"
     @State private var showEqualizer = false
@@ -141,6 +142,7 @@ struct SettingsView: View {
                 Button("清除缓存") { clearCache() }
 #if os(iOS)
                 Button {
+                    exportName = "iMusic-完整备份"
                     preparingBackup = true
                 } label: {
                     if preparingBackup {
@@ -151,6 +153,18 @@ struct SettingsView: View {
                 }
                 .disabled(preparingBackup || isExportingBackup)
                 .accessibilityIdentifier("exportLibraryBackup")
+                RestoreControls()
+                Button {
+                    do {
+                        exportName = "iMusic-诊断日志"
+                        backupDocument = LibraryBackupDocument(data: try PlaybackDiagnostics.export())
+                        isExportingBackup = true
+                    } catch { backupError = error.localizedDescription }
+                } label: {
+                    Label("导出诊断日志", systemImage: "waveform.path.ecg")
+                }
+                .disabled(preparingBackup || isExportingBackup)
+                .accessibilityIdentifier("exportDiagnostics")
                 Text("包含歌单、收藏、下载列表、播放和搜索记录、偏好、均衡器与同步列表。备份含 LX 脚本和音源地址，可能包含私人信息，请妥善保管。登录凭据与音频留在本机。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -218,13 +232,13 @@ struct SettingsView: View {
             isPresented: $isExportingBackup,
             document: backupDocument,
             contentType: .json,
-            defaultFilename: "iMusic-完整备份"
+            defaultFilename: exportName
         ) { result in
             if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
                 backupError = error.localizedDescription
             }
         }
-        .alert("备份导出失败", isPresented: Binding(
+        .alert("导出失败", isPresented: Binding(
             get: { backupError != nil },
             set: { if !$0 { backupError = nil } }
         )) {

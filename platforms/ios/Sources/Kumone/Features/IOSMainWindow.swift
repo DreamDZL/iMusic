@@ -36,6 +36,15 @@ public struct IOSMainWindow: View {
 
     public var body: some View {
         presentationRoot
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                PlaybackDiagnostics.record(.memoryWarning)
+            }
+            .onAppear {
+                if let result = UserDefaults.standard.string(forKey: LibraryRestore.resultKey) {
+                    toasts.show(result)
+                    UserDefaults.standard.removeObject(forKey: LibraryRestore.resultKey)
+                }
+            }
             .environmentObject(player)
             .environmentObject(account)
             .environmentObject(settings)

@@ -7,13 +7,13 @@ import UIKit
 /// moves with a soft settle, and one shared set keeps every part in step.
 enum NowPlayingMotion {
     /// Song ↔ lyrics page change, deck show/hide, artwork move.
-    static let page = Animation.spring(response: 0.5, dampingFraction: 0.86)
+    static let page = Animation.spring(response: 0.39, dampingFraction: 0.9, blendDuration: 0.12)
     /// Sung lyric line swelling in while the previous one relaxes.
     static let lyricEmphasis = Animation.spring(response: 0.55, dampingFraction: 0.78)
     /// Artwork growing back when playback resumes (slight overshoot).
-    static let artworkPlay = Animation.spring(response: 0.55, dampingFraction: 0.66)
+    static let artworkPlay = Animation.spring(response: 0.42, dampingFraction: 0.82, blendDuration: 0.12)
     /// Artwork receding when paused (no overshoot).
-    static let artworkPause = Animation.spring(response: 0.5, dampingFraction: 0.9)
+    static let artworkPause = Animation.spring(response: 0.36, dampingFraction: 0.94, blendDuration: 0.12)
     /// Lyric auto-scroll to the sung line.
     static let lyricScroll = Animation.spring(response: 0.6, dampingFraction: 0.9)
 }
@@ -119,9 +119,12 @@ enum NowPlayingPresentationMetrics {
     static let dismissPrediction: CGFloat = 190
     /// Tap-to-open uses a slightly longer settle than dismissal: the artwork
     /// anchor starts the zoom, then the full player completes its expansion.
-    static let expandTransitionDuration: TimeInterval = 0.56
-    static let dismissTransitionDuration: TimeInterval = 0.46
-    static let transitionSpringDamping: CGFloat = 0.84
+    static let expandTransitionDuration: TimeInterval = 0.48
+    static let dismissTransitionDuration: TimeInterval = 0.38
+    static let transitionSpringDamping: CGFloat = 0.90
+    static func reboundDuration(pull: CGFloat) -> TimeInterval {
+        0.24 + 0.14 * Double(min(1, max(0, pull / dismissDistance)))
+    }
     /// Keep the mini-player visible for the first part of the zoom; on close,
     /// begin handing visibility back to it before the full view reaches its icon.
     static let expandFadeDelay: CGFloat = 0.08

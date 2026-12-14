@@ -5,6 +5,8 @@ import UIKit
 
 @main
 struct MoumusicIOSApp: App {
+    init() { PlaybackDiagnostics.start() }
+
     @UIApplicationDelegateAdaptor(MoumusicAppDelegate.self) private var appDelegate
 
     var body: some Scene {

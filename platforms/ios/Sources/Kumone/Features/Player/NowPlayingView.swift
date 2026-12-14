@@ -663,10 +663,10 @@ struct NowPlayingView: View {
     // Non-portrait layouts retain a lightweight native page fade. Portrait
     // uses identity page replacement plus the single artwork morph above.
     private static let playerPageTransition: AnyTransition =
-        .asymmetric(insertion: .opacity, removal: .identity)
+        .opacity
 
     private var pageAnimation: Animation? {
-        reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.9)
+        reduceMotion ? nil : NowPlayingMotion.page
     }
 
     private func setLyricsPage(_ showLyrics: Bool) {

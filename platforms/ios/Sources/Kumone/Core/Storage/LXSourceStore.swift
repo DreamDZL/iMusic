@@ -131,7 +131,7 @@ final class LXSourceStore: ObservableObject {
 
         let source = decodeExport(raw, suggestedName: suggestedName, sourceURL: sourceURL)
             ?? sourceFromHeader(raw, suggestedName: suggestedName, sourceURL: sourceURL)
-        guard isLXScript(source.script) else {
+        guard Self.isLXScript(source.script) else {
             throw ImportError.invalidScript
         }
         return source
@@ -554,7 +554,7 @@ final class LXSourceStore: ObservableObject {
         // both desktop and mobile LX can be imported.
         if let text = value as? String {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if isLXScript(trimmed) {
+            if Self.isLXScript(trimmed) {
                 return Source(
                     id: UUID().uuidString,
                     name: suggestedName,
@@ -600,7 +600,7 @@ final class LXSourceStore: ObservableObject {
         for key in scriptKeys {
             guard let scriptValue = valueForKey(key, in: dictionary),
                   let script = jsonString(scriptValue),
-                  isLXScript(script) else { continue }
+                  Self.isLXScript(script) else { continue }
 
             return Source(
                 id: jsonString(valueForKeys(["id", "sourceId", "key"], in: dictionary))
@@ -662,7 +662,7 @@ final class LXSourceStore: ObservableObject {
         return nil
     }
 
-    private func isLXScript(_ script: String) -> Bool {
+    nonisolated static func isLXScript(_ script: String) -> Bool {
         let value = script.lowercased()
         return value.contains("musicurl")
             || value.contains("music_url")

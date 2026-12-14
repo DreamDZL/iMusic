@@ -55,6 +55,9 @@ final class NowPlayingPresentationMetricsTests: XCTestCase {
     }
 
     func testMiniPlayerExpandAndCollapseUseStaggeredSpringCrossfade() {
+        XCTAssertLessThan(NowPlayingPresentationMetrics.reboundDuration(pull: 8),
+                          NowPlayingPresentationMetrics.reboundDuration(pull: 90))
+        XCTAssertEqual(NowPlayingPresentationMetrics.reboundDuration(pull: 900), 0.38, accuracy: 0.001)
         XCTAssertGreaterThan(
             NowPlayingPresentationMetrics.expandTransitionDuration,
             NowPlayingPresentationMetrics.dismissTransitionDuration

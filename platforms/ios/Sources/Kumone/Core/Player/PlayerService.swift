@@ -1696,6 +1696,9 @@ final class PlayerService: ObservableObject {
         } else {
             guard !LXSourceStore.shared.playbackSources.isEmpty else {
                 guard !Task.isCancelled, generation == resolveGeneration else { return }
+                #if os(iOS)
+                PlaybackDiagnostics.record(.sourceUnavailable)
+                #endif
                 playbackFailure = "请先在设置 → LX 音源中启用第三方音源"
                 ToastCenter.shared.show(playbackFailure!)
                 settlePlaybackAsPaused()
@@ -1734,6 +1737,9 @@ final class PlayerService: ObservableObject {
                 guard !Task.isCancelled, generation == resolveGeneration else { return }
                 consecutiveFailures += 1
                 let message = PlaybackFailureMessage.source(error)
+                #if os(iOS)
+                PlaybackDiagnostics.record(.resolutionFailed)
+                #endif
                 playbackFailure = message
                 ToastCenter.shared.show("《\(track.name)》播放失败：\(message)")
                 // A source-level error is not fixed by immediately trying five
@@ -1923,6 +1929,9 @@ final class PlayerService: ObservableObject {
               ObjectIdentifier(currentItem) == itemID,
               isPlaying else { return }
         // AVFoundation's localizedDescription may embed the full provider URL.
+        #if os(iOS)
+        PlaybackDiagnostics.record(.mediaFailed)
+        #endif
         playbackFailure = PlaybackFailureMessage.unplayableMedia
         ToastCenter.shared.show(PlaybackFailureMessage.unplayableMedia)
         settlePlaybackAsPaused()
