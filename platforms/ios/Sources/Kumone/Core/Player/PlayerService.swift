@@ -434,7 +434,6 @@ final class PlayerService: ObservableObject {
     private var lastQualifiedPlayback: UUID?
     private var fmPrefetch: Task<Void, Never>?
     private var fmOffset = 0
-    private var heartbeatRequest = UUID()
     private var contextTask: Task<Void, Never>?
     private var listeningSession: ListeningSyncSession?
     private var listeningSourceID = 0
@@ -876,24 +875,6 @@ final class PlayerService: ObservableObject {
         play(tracks: tracks, source: source, context: context, shuffle: true)
     }
 
-    #if os(iOS)
-    func playLocalHeartbeat() async {
-        contextTask?.cancel()
-        if isStartingFM { leaveFM() }
-        let request = UUID()
-        heartbeatRequest = request
-        let generation = resolveGeneration
-        do {
-            let tracks = try await LocalRadioRecommendations.heartbeat()
-            guard !Task.isCancelled, request == heartbeatRequest, generation == resolveGeneration else { return }
-            play(tracks: tracks, source: .none, context: .heartbeat, shuffle: false)
-        } catch {
-            guard !Task.isCancelled, request == heartbeatRequest, generation == resolveGeneration else { return }
-            ToastCenter.shared.show(error.localizedDescription)
-        }
-    }
-    #endif
-
     func playTrack(_ track: Track) {
         leaveFM()
         if let idx = activeQueue.firstIndex(where: { $0.playbackKey == track.playbackKey }) {
@@ -952,9 +933,11 @@ final class PlayerService: ObservableObject {
 #if os(iOS)
         PlaybackDiagnostics.record(.pause)
         contextTask?.cancel()
-        heartbeatRequest = UUID()
         if isStartingFM { leaveFM() }
-        if isFMMode { fmAdvanceTask?.cancel() }
+        if isFMMode {
+            fmAdvanceTask?.cancel()
+            fmAdvanceTask = nil
+        }
         sampleListeningPlayback(stopping: true)
 #endif
         if sourceResolutionTask != nil {
@@ -1325,7 +1308,6 @@ final class PlayerService: ObservableObject {
         }
         #if os(iOS)
         guard !isStartingFM else { return }
-        heartbeatRequest = UUID()
         let session = fmSessionID
         let generation = resolveGeneration
         isStartingFM = true
@@ -1356,7 +1338,7 @@ final class PlayerService: ObservableObject {
     #if os(iOS)
     func playRadio(tracks: [Track], startingAt track: Track? = nil) {
         guard !tracks.isEmpty else { return }
-        heartbeatRequest = UUID()
+        contextTask?.cancel()
         leaveFM()
         let ordered = track.map { selected in
             [selected] + tracks.filter { $0.playbackKey != selected.playbackKey }
@@ -1428,7 +1410,7 @@ final class PlayerService: ObservableObject {
         let session = fmSessionID
         fmAdvanceTask = Task { [weak self] in
             guard let self else { return }
-            defer { if self.fmSessionID == session { self.fmAdvanceTask = nil } }
+            defer { if !Task.isCancelled, self.fmSessionID == session { self.fmAdvanceTask = nil } }
             guard self.isCurrentFMSession(session) else { return }
             #if !os(iOS)
             if let trackID { try? await NeteaseAPI.fmTrash(id: trackID) }
@@ -2267,17 +2249,13 @@ final class PlayerService: ObservableObject {
         #if os(iOS)
         contextTask?.cancel()
         if isStartingFM { leaveFM() }
-        heartbeatRequest = UUID()
-        if context.kind == .heartbeat {
-            Task { await playLocalHeartbeat() }
-            return
-        }
         contextTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
             do {
                 guard let resolved = try await resolve(context), !Task.isCancelled else { return }
                 contextTask = nil
-                play(tracks: resolved.tracks, source: resolved.source, context: context)
+                play(tracks: resolved.tracks, source: resolved.source, context: context,
+                     shuffle: context.kind == .heartbeat ? false : nil)
             } catch {
                 if !Task.isCancelled { ToastCenter.shared.show(error.localizedDescription) }
             }

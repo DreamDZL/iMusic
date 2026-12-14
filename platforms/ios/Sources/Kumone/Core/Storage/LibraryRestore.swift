@@ -161,12 +161,20 @@ struct LibraryRestore: Sendable {
             for (key, incoming) in [("imusic.localFavorites.v1", favorites), ("imusic.recentTracks.v1", recent)] {
                 changes[key] = try encoder.encode(union(existing(key, Track.self), incoming))
             }
-            for (field, key) in [("listeningHistory", "imusic.radioListeningHistory.v1"), ("searchHistory", "moumusic.searchHistory.v1"),
-                                 ("radioCompleted", "imusic.radio.completed.v1"), ("radioSkipped", "imusic.radio.skipped.v1")] {
+            for (field, key) in [("listeningHistory", "imusic.radioListeningHistory.v1"), ("searchHistory", "moumusic.searchHistory.v1")] {
                 let old = defaults.stringArray(forKey: key) ?? []
                 let incoming = root[field] as? [String] ?? []
                 let known = Set(old)
                 changes[key] = Array((old + incoming.filter { !known.contains($0) }).prefix(100))
+            }
+            let completedKey = "imusic.radio.completed.v1"
+            let skippedKey = "imusic.radio.skipped.v1"
+            let completed = defaults.stringArray(forKey: completedKey) ?? []
+            let skipped = defaults.stringArray(forKey: skippedKey) ?? []
+            var knownFeedback = Set(completed + skipped)
+            for (field, key, current) in [("radioSkipped", skippedKey, skipped), ("radioCompleted", completedKey, completed)] {
+                let incoming = root[field] as? [String] ?? []
+                changes[key] = Array((current + incoming.filter { knownFeedback.insert($0).inserted }).prefix(100))
             }
             if let presets {
                 let key = "moumusic.equalizer.customPresets"

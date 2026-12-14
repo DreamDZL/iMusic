@@ -81,17 +81,10 @@ struct DownloadsView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(item.track.name)
-                                if let fraction = item.fraction {
-                                    ProgressView(value: fraction) {
-                                        Text(fraction.formatted(.percent.precision(.fractionLength(0))))
-                                            .font(.caption.monospacedDigit())
-                                    }
-                                    .accessibilityLabel("下载进度")
-                                } else if item.isQueued {
+                                if item.isQueued {
                                     Text("等待下载").font(.caption).foregroundStyle(.secondary)
                                 } else {
-                                    ProgressView("正在准备或下载")
-                                        .font(.caption)
+                                    TransferIndicator(progress: item.progress)
                                 }
                             }
                             Button { downloads.cancel(item) } label: {
@@ -128,6 +121,21 @@ struct DownloadsView: View {
         }
         .listStyle(.plain)
         .navigationTitle("已下载")
+    }
+}
+
+private struct TransferIndicator: View {
+    let progress: DownloadManager.TransferProgress
+
+    var body: some View {
+        if let percent = progress.percent {
+            ProgressView(value: Double(percent), total: 100) {
+                Text("\(percent)%").font(.caption.monospacedDigit())
+            }
+            .accessibilityLabel("下载进度")
+        } else {
+            ProgressView("正在准备或下载").font(.caption)
+        }
     }
 }
 

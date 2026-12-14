@@ -411,7 +411,7 @@ struct PlaylistDetailView: View {
 
     private func startHeartbeat() {
         #if os(iOS)
-        Task { await player.playLocalHeartbeat() }
+        player.play(context: .heartbeat)
         #else
         Task {
             guard let seed = playable.randomElement() else { return }

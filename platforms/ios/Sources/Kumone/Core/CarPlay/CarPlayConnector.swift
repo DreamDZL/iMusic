@@ -444,7 +444,7 @@ public final class CarPlayConnector: NSObject {
         case .fm:
             PlayerService.shared.startFM()
         case .heartbeat:
-            Task { await PlayerService.shared.playLocalHeartbeat() }
+            PlayerService.shared.play(context: .heartbeat)
         }
     }
 

@@ -718,7 +718,7 @@ struct HomeView: View {
 
     private func startHeartbeatMode() {
         #if os(iOS)
-        Task { await player.playLocalHeartbeat() }
+        player.play(context: .heartbeat)
         #else
         guard let likedList = account.likedSongsPlaylist else { return }
         Task {

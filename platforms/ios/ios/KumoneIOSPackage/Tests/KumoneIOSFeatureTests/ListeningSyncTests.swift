@@ -43,10 +43,28 @@ import Testing
         #expect(songs.count == 3000)
         #expect(LocalPlaylistDetailView.filteredTracks(songs, query: " song 3000 ").map(\.id) == [3000])
         #expect(restored.skipped.contains(tracks[0].playbackKey))
+        restored.recordRadioFeedback(tracks[0], finished: true)
+        try LibraryRestore.Contents(preview.data).merge(defaults: defaults, sourcesURL: absent)
+        #expect(!LocalPlaylistStore(defaults: defaults).skipped.contains(tracks[0].playbackKey))
         try LibraryRestore.checkSize(LibraryRestore.limit)
         #expect(throws: LibraryRestore.Failure.self) { try LibraryRestore.checkSize(LibraryRestore.limit + 1) }
         #expect(throws: LibraryRestore.Failure.self) { try BackupHistory.save(Data("{}".utf8), in: directory) }
         #expect(BackupHistory.snapshots(in: directory) == files)
+    }
+
+    @Test func interruptedDeletionFollowsCommittedManifest() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let song = directory.appendingPathComponent("song.mp3")
+        let removed = directory.appendingPathComponent("removed.mp3.removing")
+        try Data([1]).write(to: song.appendingPathExtension("removing"))
+        try Data([2]).write(to: removed)
+        try DownloadManager.recoverDeletions(in: directory, retained: [song.lastPathComponent])
+        try DownloadManager.recoverDeletions(in: directory, retained: [song.lastPathComponent])
+        let recovered = try Data(contentsOf: song)
+        #expect(recovered == Data([1]))
+        #expect(!FileManager.default.fileExists(atPath: removed.path))
     }
 
     @Test func queueRecoveryPreservesQualityAndFailuresAndSkipsSavedTracks() throws {

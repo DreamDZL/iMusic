@@ -2,6 +2,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import Observation
 
 /// Downloads audio through the configured playback provider. Official APIs
 /// report the returned tier; LX User API sources only accept a requested tier.
@@ -18,12 +19,21 @@ final class DownloadManager: NSObject, ObservableObject {
         var fileURL: URL { DownloadManager.downloadDirectory.appendingPathComponent(fileName) }
     }
 
+    @Observable final class TransferProgress {
+        private(set) var percent: Int?
+
+        func update(_ fraction: Double?) {
+            let next = fraction.map { Int($0 * 100) }
+            if percent != next { percent = next }
+        }
+    }
+
     struct ActiveDownload: Identifiable {
         let id: String
         let track: Track
         let requestedQuality: AudioQuality
         let showsResultToast: Bool
-        var fraction: Double? = nil
+        let progress = TransferProgress()
         var isQueued = true
     }
 
@@ -102,7 +112,19 @@ final class DownloadManager: NSObject, ObservableObject {
         }
     }
 
+    private var pendingSave: Task<Void, Never>?
+
+    private func checkpointFailure() {
+        guard pendingSave == nil else { return }
+        pendingSave = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { self?.persistQueue() }
+        }
+    }
+
     private func persistQueue() {
+        pendingSave?.cancel()
+        pendingSave = nil
         let running = tasks.keys.sorted() + pendingKeys
         let ordered = (running + failedDownloads.keys.sorted()).compactMap { jobs[$0] }
         do {
@@ -279,7 +301,8 @@ final class DownloadManager: NSObject, ObservableObject {
                 if self.failedDownloads[key] == nil { self.jobs[key] = nil }
                 // Successful jobs already have an atomic manifest entry. On restart
                 // remaining(saved:) skips them without rewriting a large queue per song.
-                if self.failedDownloads[key] != nil || self.activeDownloads.isEmpty { self.persistQueue() }
+                if self.activeDownloads.isEmpty { self.persistQueue() }
+                else if self.failedDownloads[key] != nil { self.checkpointFailure() }
                 self.startPendingDownloads()
             }
             do {
@@ -460,17 +483,24 @@ final class DownloadManager: NSObject, ObservableObject {
     private func load() {
         guard let data = try? Data(contentsOf: Self.manifestURL),
               let stored = try? JSONDecoder().decode([Record].self, from: data) else { return }
-        let files = Set(stored.map(\.fileName))
-        let directory = Self.downloadDirectory
-        for staged in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] where staged.pathExtension == "removing" {
-            let original = staged.deletingPathExtension()
-            if files.contains(original.lastPathComponent) {
-                try? FileManager.default.moveItem(at: staged, to: original)
-            } else { try? FileManager.default.removeItem(at: staged) }
-        }
+        do { try Self.recoverDeletions(in: Self.downloadDirectory, retained: Set(stored.map(\.fileName))) }
+        catch { ToastCenter.shared.show("部分下载文件恢复失败，请检查可用空间并重启") }
         records = stored.filter {
             !$0.fileName.isEmpty && !$0.fileName.contains("/") && $0.fileName != "." && $0.fileName != ".."
                 && FileManager.default.fileExists(atPath: $0.fileURL.path)
+        }
+    }
+
+    nonisolated static func recoverDeletions(in directory: URL, retained: Set<String>) throws {
+        let manager = FileManager.default
+        let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        for staged in files where staged.pathExtension == "removing" {
+            let original = staged.deletingPathExtension()
+            if retained.contains(original.lastPathComponent) {
+                try manager.moveItem(at: staged, to: original)
+            } else {
+                try manager.removeItem(at: staged)
+            }
         }
     }
 
@@ -544,10 +574,8 @@ extension DownloadManager: URLSessionDownloadDelegate {
             : nil
         Task { @MainActor [weak self] in
             guard let self, self.transferTasks[key] === downloadTask,
-                  var item = self.activeDownloads[key] else { return }
-            guard item.fraction.map({ Int($0 * 100) }) != fraction.map({ Int($0 * 100) }) else { return }
-            item.fraction = fraction
-            self.activeDownloads[key] = item
+                  let item = self.activeDownloads[key] else { return }
+            item.progress.update(fraction)
         }
     }
 
