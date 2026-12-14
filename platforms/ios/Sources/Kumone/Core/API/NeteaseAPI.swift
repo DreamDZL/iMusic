@@ -805,10 +805,10 @@ enum NeteaseAPI {
         let songs: [Track]
     }
 
-    static func similarSongs(id: Int, limit: Int = 30) async throws -> [Track] {
+    static func similarSongs(id: Int, limit: Int = 30, offset: Int = 0) async throws -> [Track] {
         // The web route can return an empty body to guest requests.
         try await eapi(SimiSongResponse.self, "/v1/discovery/simiSong",
-                        ["songid": id, "limit": limit, "offset": 0]).songs
+                        ["songid": id, "limit": limit, "offset": offset]).songs
     }
 
     // MARK: - Albums

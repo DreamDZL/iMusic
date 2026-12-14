@@ -4,6 +4,16 @@ struct DailySongsView: View {
     @State private var tracks: [Track] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var loadID = UUID()
+    @ObservedObject private var library = LocalPlaylistStore.shared
+
+    private var available: Bool {
+        #if os(iOS)
+        account.isLoggedIn || !library.radioSeeds.isEmpty
+        #else
+        account.isLoggedIn
+        #endif
+    }
 
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
@@ -12,13 +22,13 @@ struct DailySongsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if account.isLoggedIn {
+                if available {
                     header
                         .padding(.horizontal, Theme.Layout.contentInset)
                         .padding(.top, 16)
                 }
 
-                if !account.isLoggedIn {
+                if !available {
                     loginState
                         .frame(minHeight: 300)
                 } else if isLoading {
@@ -31,7 +41,7 @@ struct DailySongsView: View {
                     .frame(minHeight: 300)
                 } else if tracks.isEmpty {
                     EmptyStateView(icon: "calendar.badge.clock", title: "暂无每日推荐",
-                                   subtitle: "多听几首歌培养口味，每天 6:00 更新")
+                                   subtitle: "收藏或收听更多歌曲后再试")
                         .frame(minHeight: 300)
                 } else {
                     TrackListView(tracks: tracks, source: .daily, context: .daily)
@@ -41,7 +51,7 @@ struct DailySongsView: View {
             }
         }
         .navigationTitle("每日推荐")
-        .task(id: account.profile?.userId) {
+        .task(id: "\(account.profile?.userId ?? 0)-\(account.isLoggedIn)-\(available)") {
             tracks = []
             await load()
         }
@@ -68,7 +78,7 @@ struct DailySongsView: View {
                     }
                     Text("每日推荐")
                         .font(.system(size: 30, weight: .bold))
-                    Text("根据你的音乐口味 · 每天 6:00 更新")
+                    Text("根据你的音乐口味每日更新")
                         .font(.system(size: 12))
                         .opacity(0.7)
                 }
@@ -89,6 +99,7 @@ struct DailySongsView: View {
                         .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
                 }
                 .buttonStyle(.pressable)
+                .disabled(tracks.isEmpty || isLoading)
             }
             .padding(20)
         }
@@ -100,9 +111,9 @@ struct DailySongsView: View {
             Image(systemName: "calendar.badge.plus")
                 .font(.system(size: 42, weight: .medium))
                 .foregroundStyle(Theme.accent)
-            Text("登录后查看每日推荐")
+            Text("开启每日推荐")
                 .font(.title3.weight(.semibold))
-            Text("登录只用于同步推荐和听歌记录，播放仍然使用已导入的 LX 音源。")
+            Text("在 iMusic 收藏或收听歌曲，或登录网易云获取每日推荐。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -123,26 +134,27 @@ struct DailySongsView: View {
     }
 
     private func load() async {
-        guard account.isLoggedIn else {
+        let request = UUID()
+        loadID = request
+        guard available else {
             isLoading = false
-            errorMessage = String(localized: "登录后才能查看每日推荐")
+            errorMessage = nil
             return
         }
         let owner = account.profile?.userId
         isLoading = true
         errorMessage = nil
         do {
-            // Daily recommendations come from NetEase's account API, but
-            // playback must still use the selected LX source. Mark every
-            // track with the same normalized source metadata as the home
-            // NetEase feed so the row, quality picker, lyrics fallback and
-            // player all see one consistent Track shape.
+            #if os(iOS)
+            let result = try await LocalRadioRecommendations.daily()
+            #else
             let result = try await NeteaseAPI.dailyRecommendSongs()
-            guard !Task.isCancelled, account.profile?.userId == owner else { return }
+            #endif
+            guard !Task.isCancelled, request == loadID, account.profile?.userId == owner else { return }
             tracks = result.map { $0.normalizedForLXPlayback() }
             isLoading = false
         } catch {
-            guard !Task.isCancelled, account.profile?.userId == owner else { return }
+            guard !Task.isCancelled, request == loadID, account.profile?.userId == owner else { return }
             isLoading = false
             errorMessage = error.localizedDescription
         }

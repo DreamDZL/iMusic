@@ -319,13 +319,27 @@ final class LocalPlaylistStore: ObservableObject {
     #if os(iOS)
     private let listeningHistoryKey = "imusic.radioListeningHistory.v1"
     @Published private(set) var listeningHistory: [String]
+    @Published private var completed = Set<String>()
+    @Published private var skipped = Set<String>()
 
     var radioSeeds: [Track] {
         LocalRadioRecommendations.seeds(favorites: favoriteTracks, recent: recentTracks,
-                                        listeningHistory: listeningHistory)
+                                        listeningHistory: listeningHistory, completed: completed, skipped: skipped)
+    }
+
+    func recordRadioFeedback(_ track: Track, finished: Bool) {
+        let key = track.playbackKey
+        if finished {
+            skipped.remove(key)
+            completed.insert(key)
+        } else {
+            completed.remove(key)
+            skipped.insert(key)
+        }
     }
 
     func recordQualifiedListen(_ track: Track) {
+        skipped.remove(track.playbackKey)
         listeningHistory.insert(track.playbackKey, at: 0)
         listeningHistory = Array(listeningHistory.prefix(100))
         defaults.set(listeningHistory, forKey: listeningHistoryKey)
@@ -381,6 +395,11 @@ final class LocalPlaylistStore: ObservableObject {
         recentTracks.removeAll { $0.playbackKey == normalized.playbackKey }
         recentTracks.insert(normalized, at: 0)
         recentTracks = Array(recentTracks.prefix(100))
+        #if os(iOS)
+        let keys = Set(recentTracks.map(\.playbackKey))
+        skipped.formIntersection(keys)
+        completed.formIntersection(keys)
+        #endif
         guard let data = try? JSONEncoder().encode(recentTracks) else { return }
         defaults.set(data, forKey: recentTracksKey)
     }

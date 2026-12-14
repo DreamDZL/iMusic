@@ -55,6 +55,16 @@ struct LibraryRestore: Sendable {
     }
 
     struct Contents {
+        private static func decodeLists(_ data: Data) throws -> [LocalPlaylist] {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            do { return try decoder.decode([LocalPlaylist].self, from: data) }
+            catch {
+                // Earlier restores wrote Foundation reference-date seconds.
+                return try JSONDecoder().decode([LocalPlaylist].self, from: data)
+            }
+        }
+
         let playlists: [LocalPlaylist]
         let favorites: [Track]
         let recent: [Track]
@@ -78,7 +88,11 @@ struct LibraryRestore: Sendable {
                 guard JSONSerialization.isValidJSONObject(value) else { throw Failure.invalid }
                 return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: value))
             }
-            var lists = try decode(json["playlists"], as: [LocalPlaylist].self) ?? []
+            var lists: [LocalPlaylist] = []
+            if let value = json["playlists"] {
+                guard value is [Any] else { throw Failure.invalid }
+                lists = try Self.decodeLists(JSONSerialization.data(withJSONObject: value))
+            }
             favorites = try decode(json["favorites"], as: [Track].self) ?? []
             recent = try decode(json["recentTracks"], as: [Track].self) ?? []
             sources = try decode(json["lxSources"], as: [LXSourceStore.Source].self) ?? []
@@ -124,7 +138,7 @@ struct LibraryRestore: Sendable {
             }
             var changes = settings
             let key = "moumusic.localPlaylists.v1"
-            var lists = try existing(key, LocalPlaylist.self)
+            var lists = try defaults.data(forKey: key).map(Self.decodeLists) ?? []
             for list in playlists {
                 if let index = lists.firstIndex(where: { $0.id == list.id }) {
                     lists[index].tracks = union(lists[index].tracks, list.tracks)
@@ -132,7 +146,9 @@ struct LibraryRestore: Sendable {
                     lists.append(list)
                 }
             }
-            changes[key] = try encoder.encode(lists)
+            let playlistEncoder = JSONEncoder()
+            playlistEncoder.dateEncodingStrategy = .iso8601
+            changes[key] = try playlistEncoder.encode(lists)
             for (key, incoming) in [("imusic.localFavorites.v1", favorites), ("imusic.recentTracks.v1", recent)] {
                 changes[key] = try encoder.encode(union(existing(key, Track.self), incoming))
             }

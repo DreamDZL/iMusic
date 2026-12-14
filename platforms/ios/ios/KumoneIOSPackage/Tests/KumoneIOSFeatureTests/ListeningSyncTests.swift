@@ -14,6 +14,51 @@ import Testing
 }
 @Suite struct ListeningSyncTests {
     #if os(iOS)
+    @MainActor @Test func exportedLibraryRestoresIntoExistingLibrary() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: url)
+        }
+        let library = LocalPlaylistStore(defaults: defaults)
+        let song = makeTrack(33, source: "tx")
+        let saved = try #require(library.create(name: "saved", tracks: [song]))
+        let data = try LibraryBackup.export(defaults: defaults, sourcesURL: url, downloadsURL: url, collectionsURL: url)
+        try data.write(to: url)
+        let preview = try await LibraryRestore.preview(url)
+        defaults.removePersistentDomain(forName: suite)
+        let local = try #require(LocalPlaylistStore(defaults: defaults).create(name: "local"))
+        let backup = try LibraryRestore.Contents(preview.data)
+        try backup.merge(defaults: defaults, sourcesURL: url)
+        try backup.merge(defaults: defaults, sourcesURL: url)
+        let restored = LocalPlaylistStore(defaults: defaults)
+        #expect(restored.playlists.map(\.id) == [local, saved])
+        #expect(restored.playlists.last?.tracks.first?.playbackKey == song.playbackKey)
+    }
+
+    @Test func dailyMixRotatesAndKeepsBothSourcesWithoutDuplicates() {
+        let local = [makeTrack(1), makeTrack(2), makeTrack(3)]
+        let cloud = [makeTrack(2), makeTrack(4)]
+        #expect(LocalRadioRecommendations.dailyMix(similar: local, cloud: cloud, day: 1).map(\.id) == [2, 3, 4, 1])
+        #expect(LocalRadioRecommendations.dailyMix(similar: [], cloud: cloud, day: 1).map(\.id) == [2, 4])
+        #expect(LocalRadioRecommendations.dailyMix(similar: local, cloud: [], day: 2).map(\.id) == [3, 1, 2])
+    }
+
+    @Test func completedAndQualifiedSongsOutrankQuickSkips() {
+        let recent = [makeTrack(1), makeTrack(2), makeTrack(3), makeTrack(4)]
+        let seeds = LocalRadioRecommendations.seeds(favorites: [], recent: recent,
+            listeningHistory: [recent[2].playbackKey], completed: [recent[3].playbackKey], skipped: [recent[0].playbackKey])
+        #expect(seeds.map(\.id) == [4, 3, 2])
+        var playback = ListeningPlayback()
+        playback.sample(position: 0, uptime: 0, rate: 2, isPlaying: true)
+        playback.sample(position: 90, uptime: 1, rate: 2, isPlaying: true)
+        #expect(!playback.heardMost(of: 100))
+        playback.sample(position: 170, uptime: 41, rate: 2, isPlaying: true)
+        #expect(playback.heardMost(of: 100))
+    }
+
     @Test func radioUsesFavoritesFrequentListeningAndRecencyAcrossCatalogues() {
         let qq = makeTrack(21, source: "tx")
         let kugou = makeTrack(21, source: "kg")

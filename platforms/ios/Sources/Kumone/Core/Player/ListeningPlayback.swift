@@ -5,6 +5,7 @@ import Foundation
 struct ListeningPlayback {
     let id = UUID()
     private(set) var seconds: TimeInterval = 0
+    private(set) var mediaSeconds: TimeInterval = 0
     private var anchor: Sample?
 
     private struct Sample {
@@ -26,11 +27,16 @@ struct ListeningPlayback {
         let mediaTime = (position - previous.position) / previous.rate
         guard wallTime > 0, mediaTime > 0, mediaTime <= wallTime + 0.25 else { return }
         seconds += min(wallTime, mediaTime)
+        mediaSeconds += min(wallTime, mediaTime) * previous.rate
     }
 
     mutating func discontinuity() { anchor = nil }
 
     var reportableSeconds: Int { Int(seconds.rounded(.down)) }
+
+    func heardMost(of duration: TimeInterval) -> Bool {
+        duration.isFinite && duration > 0 && mediaSeconds >= duration * 0.8
+    }
 
     func qualifiesForSync(trackDuration: TimeInterval) -> Bool {
         let threshold = trackDuration.isFinite && trackDuration > 0

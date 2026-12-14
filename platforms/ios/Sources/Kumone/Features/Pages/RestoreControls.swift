@@ -24,7 +24,7 @@ struct RestoreControls: View {
         }
         .disabled(busy)
         .accessibilityIdentifier("restoreLibraryBackup")
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .plainText, .data]) { result in
             busy = true
             Task { @MainActor in
                 defer { busy = false }

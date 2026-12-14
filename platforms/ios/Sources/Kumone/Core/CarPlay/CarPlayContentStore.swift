@@ -109,12 +109,19 @@ final class CarPlayContentStore {
 
     // MARK: - Daily recommend
 
-    /// Loads the daily-recommend tracks. Login-only — logged-out callers get an
-    /// empty array right away so we don't waste a request on a guaranteed 401.
+    private var dailyOwner: Int?
+    private var dailyRequest = UUID()
     func fetchDailyTracks(loggedIn: Bool, force: Bool = false) async {
-        guard loggedIn else { dailyTracks = []; return }
-        if !force, Date().timeIntervalSince(dailyFetchedAt) < ttl, !dailyTracks.isEmpty { return }
-        dailyTracks = (try? await NeteaseAPI.dailyRecommendSongs()) ?? []
+        let owner = AccountStore.shared.profile?.userId
+        if !force, dailyOwner == owner, Date().timeIntervalSince(dailyFetchedAt) < ttl, !dailyTracks.isEmpty { return }
+        let request = UUID()
+        dailyRequest = request
+        dailyTracks = []
+        guard loggedIn || !LocalPlaylistStore.shared.radioSeeds.isEmpty else { return }
+        let result = try? await LocalRadioRecommendations.daily()
+        guard !Task.isCancelled, dailyRequest == request, owner == AccountStore.shared.profile?.userId else { return }
+        dailyOwner = owner
+        dailyTracks = result ?? []
         dailyFetchedAt = Date()
     }
 

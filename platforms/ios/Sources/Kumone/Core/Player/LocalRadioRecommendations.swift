@@ -16,9 +16,11 @@ enum LocalRadioRecommendations {
         }
     }
 
-    static func seeds(favorites: [Track], recent: [Track], listeningHistory: [String]) -> [Track] {
+    static func seeds(favorites: [Track], recent: [Track], listeningHistory: [String],
+                      completed: Set<String> = [], skipped: Set<String> = []) -> [Track] {
         let counts = listeningHistory.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
-        let frequent = (recent + favorites).enumerated()
+        let eligible = recent.filter { !skipped.contains($0.playbackKey) }
+        let frequent = (eligible + favorites).enumerated()
             .filter { counts[$0.element.playbackKey, default: 0] > 1 }
             .sorted {
                 let left = counts[$0.element.playbackKey, default: 0]
@@ -28,21 +30,57 @@ enum LocalRadioRecommendations {
         var seen = Set<String>()
         var selected: [Track] = []
         // Give each source of listening preferences room in the first batch.
-        for group in [favorites, frequent, recent] {
+        let finished = eligible.filter { completed.contains($0.playbackKey) }
+        let listened = eligible.filter { counts[$0.playbackKey] != nil }
+        let preferred = finished + listened + eligible
+        for group in [favorites, frequent, preferred] {
             let limit = selected.count + 2
             for track in group {
                 if seen.insert(track.playbackKey).inserted { selected.append(track) }
                 if selected.count == limit { break }
             }
         }
-        for track in favorites + recent {
+        for track in preferred + favorites {
             if selected.count == 6 { break }
             if seen.insert(track.playbackKey).inserted { selected.append(track) }
         }
         return selected
     }
 
-    static func load(seeds: [Track]) async throws -> [Track] {
+    @MainActor
+    static func daily() async throws -> [Track] {
+        let account = AccountStore.shared
+        let owner = account.profile?.userId
+        let loggedIn = account.isLoggedIn
+        let seeds = LocalPlaylistStore.shared.radioSeeds
+        async let local = load(seeds: seeds)
+        var cloud: [Track] = []
+        var cloudError: Error?
+        if loggedIn {
+            do { cloud = try await NeteaseAPI.dailyRecommendSongs() }
+            catch { cloudError = error }
+        }
+        let similar: [Track]
+        do { similar = try await local }
+        catch {
+            try Task.checkCancellation()
+            if cloud.isEmpty { throw cloudError ?? error }
+            similar = []
+        }
+        try Task.checkCancellation()
+        guard account.profile?.userId == owner, account.isLoggedIn == loggedIn else { throw CancellationError() }
+        let day = Calendar.current.ordinality(of: .day, in: .era, for: Date()) ?? 0
+        return dailyMix(similar: similar, cloud: cloud, day: day)
+    }
+
+    static func dailyMix(similar: [Track], cloud: [Track], day: Int) -> [Track] {
+        let start = similar.isEmpty ? 0 : day % similar.count
+        let rotated = similar.dropFirst(start) + similar.prefix(start)
+        return merge([Array(rotated.prefix(cloud.isEmpty ? 30 : 12)), cloud], excluding: [])
+    }
+
+    static func load(seeds: [Track], offset: Int = 0) async throws -> [Track] {
+        try Task.checkCancellation()
         guard !seeds.isEmpty else { throw Unavailable.noListeningHistory }
         let cookies = NeteaseClient.shared.scopedCookies()
         let matches = await withTaskGroup(of: (Int, Result<Int?, Error>).self) { group in
@@ -73,7 +111,7 @@ enum LocalRadioRecommendations {
             for (index, id) in seedIDs.enumerated() {
                 group.addTask {
                     do {
-                        return (index, .success(try await NeteaseAPI.similarSongs(id: id, limit: 12)))
+                        return (index, .success(try await NeteaseAPI.similarSongs(id: id, limit: 12, offset: offset)))
                     } catch {
                         return (index, .failure(error))
                     }

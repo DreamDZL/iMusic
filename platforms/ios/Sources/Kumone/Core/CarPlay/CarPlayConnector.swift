@@ -372,9 +372,8 @@ public final class CarPlayConnector: NSObject {
         var sections: [CPListSection] = []
         let loggedIn = AccountStore.shared.isLoggedIn
 
-        // 1. Today's picks — only Daily requires the NetEase account.
         sections.append(contentsOf: CarPlayTemplateFactory.recommendFeatureSections(
-            includesDaily: loggedIn,
+            includesDaily: loggedIn || !LocalPlaylistStore.shared.radioSeeds.isEmpty,
             onTap: { [weak self] feature in self?.handleRecommendFeatureTap(feature) }
         ))
 

@@ -13,6 +13,7 @@ struct FMView: View {
     @State private var recommendationError: String?
     #if os(iOS)
     @State private var recommendationRequest = UUID()
+    @State private var previewSeeds: [Track] = []
     #endif
     /// Measured page width for the station card.
     @State private var pageWidth: CGFloat = 390
@@ -113,6 +114,12 @@ struct FMView: View {
                         stationControls
                     } else {
                         Button {
+                            #if os(iOS)
+                            if !recommendations.isEmpty, previewSeeds == localLibrary.radioSeeds {
+                                player.playRadio(tracks: recommendations)
+                                return
+                            }
+                            #endif
                             player.startFM()
                         } label: {
                             Group {
@@ -344,6 +351,7 @@ struct FMView: View {
         do {
             let tracks = try await LocalRadioRecommendations.load(seeds: seeds)
             guard !Task.isCancelled, request == recommendationRequest, seeds == localLibrary.radioSeeds else { return }
+            previewSeeds = seeds
             recommendations = tracks
         } catch {
             guard !Task.isCancelled, request == recommendationRequest, seeds == localLibrary.radioSeeds else { return }

@@ -431,6 +431,9 @@ final class PlayerService: ObservableObject {
     private var audioSessionActive = false
     private var listeningPlayback: ListeningPlayback?
     private var localListeningPlayback: ListeningPlayback?
+    private var lastQualifiedPlayback: UUID?
+    private var fmPrefetch: Task<Void, Never>?
+    private var fmOffset = 0
     private var heartbeatRequest = UUID()
     private var listeningSession: ListeningSyncSession?
     private var listeningSourceID = 0
@@ -1379,11 +1382,17 @@ final class PlayerService: ObservableObject {
     }
 
     func fmNext() {
-        requestFMAdvance()
+        guard isFMMode else { return }
+        advanceToNext(userInitiated: true)
     }
 
     func fmTrash() {
         guard isFMMode, let track = currentTrack, fmHistory.contains(track) else { return }
+        #if os(iOS)
+        if fmAdvanceTask == nil, !IOSUITestMode.hasPlayerFixture {
+            LocalPlaylistStore.shared.recordRadioFeedback(track, finished: false)
+        }
+        #endif
         requestFMAdvance(trashing: track.id)
     }
 
@@ -1391,6 +1400,9 @@ final class PlayerService: ObservableObject {
         #if os(iOS)
         guard isFMMode || isStartingFM else { return }
         isStartingFM = false
+        fmPrefetch?.cancel()
+        fmPrefetch = nil
+        fmOffset = 0
         #else
         guard isFMMode else { return }
         #endif
@@ -1425,6 +1437,10 @@ final class PlayerService: ObservableObject {
 
     private func fmAdvance(session: UUID) async {
         #if os(iOS)
+        if fmUpcoming.isEmpty, let fmPrefetch {
+            await fmPrefetch.value
+            guard isCurrentFMSession(session) else { return }
+        }
         if fmUpcoming.isEmpty {
             do {
                 let tracks = try await LocalRadioRecommendations.load(seeds: LocalPlaylistStore.shared.radioSeeds)
@@ -1456,6 +1472,21 @@ final class PlayerService: ObservableObject {
         let track = fmUpcoming.removeFirst()
         source = .none
         startPlaying(track, indexUnchanged: true)
+        #if os(iOS)
+        if fmUpcoming.count <= 4, fmPrefetch == nil {
+            let seeds = LocalPlaylistStore.shared.radioSeeds
+            let offset = fmOffset + 12
+            fmPrefetch = Task { [weak self] in
+                let tracks = try? await LocalRadioRecommendations.load(seeds: seeds, offset: offset)
+                guard let self, self.isCurrentFMSession(session) else { return }
+                self.fmPrefetch = nil
+                guard let tracks else { self.fmOffset = 0; return }
+                let fresh = self.fmHistory.unseen(tracks)
+                self.fmOffset = fresh.isEmpty ? 0 : offset
+                self.fmUpcoming.append(contentsOf: fresh)
+            }
+        }
+        #endif
     }
 
     private func isCurrentFMSession(_ session: UUID) -> Bool {
@@ -1469,6 +1500,14 @@ final class PlayerService: ObservableObject {
     // MARK: - Advancing
 
     private func advanceToNext(userInitiated: Bool) {
+        #if os(iOS)
+        if userInitiated, fmAdvanceTask == nil, !IOSUITestMode.hasPlayerFixture,
+           let track = currentTrack, let playback = localListeningPlayback,
+           playback.seconds > 0, playback.seconds < 10, !playback.qualifiesForSync(trackDuration: duration),
+           (isFMMode || !playNextList.isEmpty || currentIndex + 1 < activeQueue.count || repeatMode == .all) {
+            LocalPlaylistStore.shared.recordRadioFeedback(track, finished: false)
+        }
+        #endif
         if isFMMode {
             requestFMAdvance()
             return
@@ -1528,6 +1567,10 @@ final class PlayerService: ObservableObject {
     private func handleItemEnded() {
         guard isPlaying else { return }
 #if os(iOS)
+        if let track = currentTrack, !IOSUITestMode.hasPlayerFixture,
+           localListeningPlayback?.heardMost(of: duration) == true {
+            LocalPlaylistStore.shared.recordRadioFeedback(track, finished: true)
+        }
         finishListeningPlayback()
 #else
         scrobbleIfNeeded(completed: true)
@@ -2110,8 +2153,9 @@ final class PlayerService: ObservableObject {
         let uptime = ProcessInfo.processInfo.systemUptime
         let rate = Double(playbackRate)
         localListeningPlayback?.sample(position: position, uptime: uptime, rate: rate, isPlaying: activelyPlaying)
-        if let track = currentTrack, localListeningPlayback?.qualifiesForSync(trackDuration: duration) == true {
-            localListeningPlayback = nil
+        if let track = currentTrack, let localListeningPlayback, lastQualifiedPlayback != localListeningPlayback.id,
+           localListeningPlayback.qualifiesForSync(trackDuration: duration) {
+            lastQualifiedPlayback = localListeningPlayback.id
             if !IOSUITestMode.hasPlayerFixture { LocalPlaylistStore.shared.recordQualifiedListen(track) }
         }
         if listeningSession == nil, activelyPlaying,
@@ -2221,9 +2265,13 @@ final class PlayerService: ObservableObject {
         case .artist:
             return (try await NeteaseAPI.artist(id: context.id).hotSongs, .artist(context.id))
         case .daily:
+            #if os(iOS)
+            return (try await LocalRadioRecommendations.daily(), .daily)
+            #else
             let tracks = try await NeteaseAPI.dailyRecommendSongs()
                 .map { $0.normalizedForLXPlayback() }
             return (tracks, .daily)
+            #endif
         case .cloud:
             let songs = try await NeteaseAPI.cloudSongs().data?.compactMap(\.simpleSong) ?? []
             return (songs, .cloud)
