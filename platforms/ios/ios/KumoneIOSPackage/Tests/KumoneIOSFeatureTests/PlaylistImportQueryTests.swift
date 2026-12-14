@@ -40,6 +40,28 @@ final class PlaylistImportQueryTests: XCTestCase {
 
 struct PlaylistImportRetirementTests {
     @MainActor
+    @Test func invalidDurationsPreserveSongsAndDoNotOverflow() async throws {
+        let suite = "playlist-duration-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LocalPlaylistStore(defaults: defaults)
+        let id = try await store.importPlaylist(from: """
+        [{"id":1,"name":"A","duration":"NaN"},
+         {"id":2,"name":"B","duration":1e100},
+         {"id":3,"name":"C","duration":"1e300:00"},
+         {"id":4,"name":"D","duration":"03:05.5"}]
+        """)
+        let tracks = try #require(store.playlist(id: id)?.tracks)
+        #expect(tracks.map(\.durationMS) == [0, 0, 0, 185500])
+        for duration in ["NaN", "9223372036854775807:00", "1e100", "9223372036854775807"] {
+            let track = LXCatalogService.track(from: ["id": 1, "name": "A", "duration": duration], source: .kw)
+            #expect(track?.durationMS == 0)
+        }
+        #expect(Formatters.duration(.nan) == "0:00")
+        #expect(Formatters.longDuration(.infinity) == Formatters.longDuration(0))
+    }
+
+    @MainActor
     @Test(arguments: [
         "https://music.migu.cn/v3/music/playlist/123",
         "https://music.douyin.com/qishui/share/playlist/123",

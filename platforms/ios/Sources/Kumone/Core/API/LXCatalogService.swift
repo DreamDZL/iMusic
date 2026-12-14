@@ -741,11 +741,18 @@ enum LXCatalogService {
     }
 
     private static func seconds(_ value: Any?) -> Int {
-        if let value = int(value) { return value }
         guard let value = text(value) else { return 0 }
-        let parts = value.split(separator: ":").compactMap { Int($0) }
-        if parts.count == 2 { return parts[0] * 60 + parts[1] }
-        return Int(Double(value) ?? 0)
+        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+        let total: Double
+        if parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]),
+           minutes >= 0, seconds >= 0 {
+            total = minutes * 60 + seconds
+        } else {
+            total = Double(value) ?? 0
+        }
+        // Every caller converts seconds to integer milliseconds.
+        guard total > 0, total < Double(Int.max / 1000) else { return 0 }
+        return Int(total)
     }
 
     private static func artists(from value: String?) -> [ArtistRef] {

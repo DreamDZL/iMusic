@@ -244,5 +244,10 @@ import Testing
     #expect(json["lxSyncEndpoint"] as? String == "https://sync.example")
     #expect((json["lxSources"] as? [[String: String]])?.first?["script"] == "// LX script")
     #expect(!String(decoding: data, as: UTF8.self).contains("secret-cookie"))
+    defaults.set(Data([1, 2]), forKey: "settings.volume")
+    #expect(throws: CocoaError.self) {
+        try LibraryBackup.export(defaults: defaults, sourcesURL: sourcesURL,
+                                 downloadsURL: absentURL, collectionsURL: absentURL)
+    }
 }
 #endif

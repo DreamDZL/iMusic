@@ -376,7 +376,7 @@ final class LXSourceStore: ObservableObject {
                     return String(value)
                 }
                 if let value = try? container.decode(Double.self, forKey: key) {
-                    return value.rounded() == value ? String(Int(value)) : String(value)
+                    return Int(exactly: value).map { String($0) } ?? String(value)
                 }
             }
             return nil
@@ -657,9 +657,7 @@ final class LXSourceStore: ObservableObject {
         }
         if let number = value as? NSNumber {
             let doubleValue = number.doubleValue
-            return doubleValue.rounded() == doubleValue
-                ? String(Int(doubleValue))
-                : String(doubleValue)
+            return Int(exactly: doubleValue).map { String($0) } ?? number.stringValue
         }
         return nil
     }

@@ -538,12 +538,12 @@ enum Formatters {
     }
 
     static func duration(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds.rounded())
+        let total = max(0, Int(exactly: seconds.rounded()) ?? 0)
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     static func longDuration(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds)
+        let total = max(0, Int(exactly: seconds.rounded(.down)) ?? 0)
         if total >= 3600 {
             return String(localized: "\(total / 3600) 小时 \((total % 3600) / 60) 分钟")
         }

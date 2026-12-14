@@ -1231,14 +1231,20 @@ private enum PlaylistImportService {
     private static func durationMS(_ value: [String: Any]) -> Int {
         let raw = value["durationMS"] ?? value["dt"] ?? value["duration"] ?? value["interval"]
             ?? value["Duration"]
-        if let number = raw as? NSNumber { return Int(number.doubleValue) }
-        guard let text = string(raw) else { return 0 }
-        if text.contains(":") {
-            let parts = text.split(separator: ":").compactMap { Double($0) }
-            if parts.count == 2 { return Int((parts[0] * 60 + parts[1]) * 1000) }
+        let milliseconds: Double
+        if let number = raw as? NSNumber {
+            milliseconds = number.doubleValue
+        } else if let text = raw as? String, let number = Double(text) {
+            milliseconds = number < 1000 ? number * 1000 : number
+        } else if let text = raw as? String {
+            let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]),
+                  minutes >= 0, seconds >= 0 else { return 0 }
+            milliseconds = (minutes * 60 + seconds) * 1000
+        } else {
+            return 0
         }
-        let number = Double(text) ?? 0
-        return Int(number < 1000 ? number * 1000 : number)
+        return milliseconds > 0 ? Int(exactly: milliseconds.rounded(.down)) ?? 0 : 0
     }
 
     private static func string(_ value: Any?) -> String? {

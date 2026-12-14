@@ -6,6 +6,7 @@ struct SettingsView: View {
     @StateObject private var lxStore = LXSourceStore.shared
     @StateObject private var updateLog = IOSUpdateLogStore.shared
     @State private var isExportingBackup = false
+    @State private var preparingBackup = false
     @State private var backupDocument: LibraryBackupDocument?
     @State private var backupError: String?
 #endif
@@ -140,17 +141,17 @@ struct SettingsView: View {
                 Button("清除缓存") { clearCache() }
 #if os(iOS)
                 Button {
-                    do {
-                        backupDocument = try LibraryBackupDocument()
-                        isExportingBackup = true
-                    } catch {
-                        backupError = error.localizedDescription
-                    }
+                    preparingBackup = true
                 } label: {
-                    Label("导出完整备份", systemImage: "square.and.arrow.up")
+                    if preparingBackup {
+                        ProgressView("正在准备备份…")
+                    } else {
+                        Label("导出完整备份", systemImage: "square.and.arrow.up")
+                    }
                 }
+                .disabled(preparingBackup || isExportingBackup)
                 .accessibilityIdentifier("exportLibraryBackup")
-                Text("包含歌单、收藏、下载列表、播放记录、偏好、均衡器、LX 音源与同步列表。账号凭据与已下载的音频留在本机。")
+                Text("包含歌单、收藏、下载列表、播放和搜索记录、偏好、均衡器与同步列表。备份含 LX 脚本和音源地址，可能包含私人信息，请妥善保管。登录凭据与音频留在本机。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 #endif
@@ -198,6 +199,21 @@ struct SettingsView: View {
             EqualizerView()
         }
 #if os(iOS)
+        .task(id: preparingBackup) {
+            guard preparingBackup else { return }
+            defer { preparingBackup = false }
+            do {
+                let document = try await LibraryBackupDocument.prepare()
+                try Task.checkCancellation()
+                backupDocument = document
+                isExportingBackup = true
+            } catch {
+                if !Task.isCancelled { backupError = error.localizedDescription }
+            }
+        }
+        .onChange(of: isExportingBackup) { _, exporting in
+            if !exporting { backupDocument = nil }
+        }
         .fileExporter(
             isPresented: $isExportingBackup,
             document: backupDocument,

@@ -56,7 +56,10 @@ enum LibraryBackup {
         document["lxSources"] = try read(sourcesURL)
         document["downloadManifest"] = try read(downloadsURL)
         document["downloadCollections"] = try read(collectionsURL)
-        return try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
+        guard JSONSerialization.isValidJSONObject(document) else {
+            throw CocoaError(.propertyListWriteInvalid, userInfo: [NSLocalizedDescriptionKey: "备份包含无法保存的配置值。"])
+        }
+        return try JSONSerialization.data(withJSONObject: document)
     }
 
     private static func decode(_ data: Data?) throws -> Any? {
@@ -77,9 +80,13 @@ struct LibraryBackupDocument: FileDocument {
     static let readableContentTypes = [UTType.json]
     let data: Data
 
-    @MainActor
-    init() throws {
-        data = try LibraryBackup.export()
+    @concurrent static func prepare() async throws -> LibraryBackupDocument {
+        try Task.checkCancellation()
+        return try LibraryBackupDocument(data: LibraryBackup.export())
+    }
+
+    private init(data: Data) {
+        self.data = data
     }
 
     init(configuration: ReadConfiguration) throws {

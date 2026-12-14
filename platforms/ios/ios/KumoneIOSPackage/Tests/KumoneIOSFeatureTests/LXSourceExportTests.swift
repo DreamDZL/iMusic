@@ -3,6 +3,12 @@ import XCTest
 
 @MainActor
 final class LXSourceExportTests: XCTestCase {
+    func testLargeNumericMetadataDoesNotOverflow() throws {
+        let json = #"{"id":1e100,"name":"Large","script":"module.exports = { async musicUrl() {} }"}"#
+        let source = try LXSourceStore.shared.decodeSourceData(Data(json.utf8), suggestedName: "LX")
+        XCTAssertEqual(Double(source.id), 1e100)
+    }
+
     func testUpdatingAHeaderScriptKeepsTheInstalledIdentity() throws {
         let store = LXSourceStore.shared
         let old = try store.decodeSourceData(Data("// @name Original\n// @version 1\nmodule.exports = { async musicUrl() {} }".utf8), suggestedName: "LX")
