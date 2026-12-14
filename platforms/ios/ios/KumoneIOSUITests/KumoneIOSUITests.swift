@@ -1059,7 +1059,9 @@ final class KumoneIOSUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["iMusic 下一首测试曲目"].waitForExistence(timeout: 10))
         XCTAssertTrue(lyrics.exists, "Track transitions must preserve the open lyrics page")
         XCTAssertFalse(app.descendants(matching: .any)["appleMusicSongPage"].exists)
-        XCTAssertTrue(app.staticTexts["下一首第1句同步歌词"].waitForExistence(timeout: 5),
+        let firstLine = app.descendants(matching: .any).matching(identifier: "synchronizedLyric-0")
+            .matching(NSPredicate(format: "label CONTAINS %@", "下一首第1句同步歌词")).firstMatch
+        XCTAssertTrue(firstLine.waitForExistence(timeout: 5),
                       "The lyrics must belong to the newly selected track, not the previous fixture")
     }
 
