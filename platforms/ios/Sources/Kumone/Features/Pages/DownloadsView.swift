@@ -17,7 +17,7 @@ struct DownloadsView: View {
     @ObservedObject private var downloads = DownloadManager.shared
 
     var body: some View {
-        let saved = Set(downloads.records.map(\.id))
+        let saved = downloads.savedKeys
         let active = Set(downloads.activeDownloads.keys)
         let failed = Set(downloads.failedDownloads.keys)
         return List {
@@ -61,6 +61,13 @@ struct DownloadsView: View {
                                 }
                             }
                         }
+                        .accessibilityIdentifier("downloadBatch-\(batch.id)")
+                        .swipeActions(allowsFullSwipe: false) {
+                            if progress.failed + progress.incomplete > 0 {
+                                Button("补全缺失歌曲", systemImage: "arrow.down.circle") { downloads.complete(batch) }
+                                    .tint(Theme.accent)
+                            }
+                        }
                     }
                 }
             }
@@ -99,6 +106,7 @@ struct DownloadsView: View {
 
             if !downloads.failedDownloads.isEmpty {
                 Section("下载失败") {
+                    Button("全部重试", systemImage: "arrow.clockwise") { downloads.retryAll() }
                     ForEach(downloads.failedDownloads.values.sorted { $0.id < $1.id }) { item in
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
@@ -168,6 +176,11 @@ private struct DownloadedTrackList: View {
         .listStyle(.plain)
         .listRowSpacing(0)
         .navigationTitle(batch?.title ?? "已下载的单曲列表")
+        .toolbar {
+            if let batch, !batch.keys.isSubset(of: downloads.savedKeys) {
+                Button("继续下载", systemImage: "arrow.down.circle") { downloads.complete(batch) }
+            }
+        }
         .confirmationDialog("移除此歌曲的下载？", isPresented: Binding(
             get: { pendingRemoval != nil },
             set: { if !$0 { pendingRemoval = nil } }

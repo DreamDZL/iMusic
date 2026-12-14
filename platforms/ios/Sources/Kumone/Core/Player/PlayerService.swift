@@ -435,6 +435,7 @@ final class PlayerService: ObservableObject {
     private var fmPrefetch: Task<Void, Never>?
     private var fmOffset = 0
     private var heartbeatRequest = UUID()
+    private var contextTask: Task<Void, Never>?
     private var listeningSession: ListeningSyncSession?
     private var listeningSourceID = 0
     private var listeningSeekInProgress = false
@@ -877,12 +878,13 @@ final class PlayerService: ObservableObject {
 
     #if os(iOS)
     func playLocalHeartbeat() async {
+        contextTask?.cancel()
         if isStartingFM { leaveFM() }
         let request = UUID()
         heartbeatRequest = request
         let generation = resolveGeneration
         do {
-            let tracks = try await LocalRadioRecommendations.load(seeds: LocalPlaylistStore.shared.radioSeeds)
+            let tracks = try await LocalRadioRecommendations.heartbeat()
             guard !Task.isCancelled, request == heartbeatRequest, generation == resolveGeneration else { return }
             play(tracks: tracks, source: .none, context: .heartbeat, shuffle: false)
         } catch {
@@ -923,16 +925,8 @@ final class PlayerService: ObservableObject {
         }
         #endif
         if isPlaying {
-#if os(iOS)
-            sampleListeningPlayback(stopping: true)
-#endif
-            engine.pause()
-            snapshotPausedPlaybackPosition()
-#if os(iOS)
-            deactivateAudioSession()
-#endif
-            isPlaying = false
-            AudioSpectrum.shared.reset()
+            pause()
+            return
         } else if engine.currentItem == nil || engine.currentItem?.status == .failed {
             // A restored session or failed resource needs a fresh URL. Retain
             // the last position so source retries (including quality changes)
@@ -956,6 +950,11 @@ final class PlayerService: ObservableObject {
 
     func pause() {
 #if os(iOS)
+        PlaybackDiagnostics.record(.pause)
+        contextTask?.cancel()
+        heartbeatRequest = UUID()
+        if isStartingFM { leaveFM() }
+        if isFMMode { fmAdvanceTask?.cancel() }
         sampleListeningPlayback(stopping: true)
 #endif
         if sourceResolutionTask != nil {
@@ -1307,6 +1306,10 @@ final class PlayerService: ObservableObject {
     // MARK: - Personal FM
 
     func startFM() {
+        #if os(iOS)
+        contextTask?.cancel()
+        PlaybackDiagnostics.record(.startRadio)
+        #endif
         #if !os(iOS)
         let accountID = AccountStore.shared.profile?.userId
         if isFMMode, fmAccountID != accountID { leaveFM() }
@@ -1335,7 +1338,7 @@ final class PlayerService: ObservableObject {
                 }
             }
             do {
-                let tracks = try await LocalRadioRecommendations.load(seeds: LocalPlaylistStore.shared.radioSeeds)
+                let tracks = try await LocalRadioRecommendations.radio(seeds: LocalPlaylistStore.shared.radioSeeds)
                 guard !Task.isCancelled, self.fmSessionID == session, self.resolveGeneration == generation else { return }
                 self.isStartingFM = false
                 self.fmAdvanceTask = nil
@@ -1437,17 +1440,21 @@ final class PlayerService: ObservableObject {
 
     private func fmAdvance(session: UUID) async {
         #if os(iOS)
+        if playQueuedRadioTrack() { return }
         if fmUpcoming.isEmpty, let fmPrefetch {
             await fmPrefetch.value
             guard isCurrentFMSession(session) else { return }
+            if playQueuedRadioTrack() { return }
         }
         if fmUpcoming.isEmpty {
             do {
-                let tracks = try await LocalRadioRecommendations.load(seeds: LocalPlaylistStore.shared.radioSeeds)
+                let tracks = try await LocalRadioRecommendations.radio(seeds: LocalPlaylistStore.shared.radioSeeds)
                 guard isCurrentFMSession(session) else { return }
                 fmUpcoming = fmHistory.unseen(tracks)
+                if playQueuedRadioTrack() { return }
             } catch {
                 guard isCurrentFMSession(session) else { return }
+                if playQueuedRadioTrack() { return }
                 ToastCenter.shared.show(error.localizedDescription)
                 if engine.timeControlStatus != .playing { settlePlaybackAsPaused() }
                 return
@@ -1477,7 +1484,7 @@ final class PlayerService: ObservableObject {
             let seeds = LocalPlaylistStore.shared.radioSeeds
             let offset = fmOffset + 12
             fmPrefetch = Task { [weak self] in
-                let tracks = try? await LocalRadioRecommendations.load(seeds: seeds, offset: offset)
+                let tracks = try? await LocalRadioRecommendations.radio(seeds: seeds, offset: offset)
                 guard let self, self.isCurrentFMSession(session) else { return }
                 self.fmPrefetch = nil
                 guard let tracks else { self.fmOffset = 0; return }
@@ -1488,6 +1495,19 @@ final class PlayerService: ObservableObject {
         }
         #endif
     }
+
+    #if os(iOS)
+    private func playQueuedRadioTrack() -> Bool {
+        guard let track = playNextList.first else { return false }
+        playNextList.removeFirst()
+        playNextItemIDs.removeFirst()
+        fmUpcoming.removeAll { $0.playbackKey == track.playbackKey }
+        _ = fmHistory.unseen([track])
+        source = .none
+        startPlaying(track, indexUnchanged: true)
+        return true
+    }
+    #endif
 
     private func isCurrentFMSession(_ session: UUID) -> Bool {
         #if os(iOS)
@@ -1501,6 +1521,7 @@ final class PlayerService: ObservableObject {
 
     private func advanceToNext(userInitiated: Bool) {
         #if os(iOS)
+        if userInitiated { PlaybackDiagnostics.record(.next) }
         if userInitiated, fmAdvanceTask == nil, !IOSUITestMode.hasPlayerFixture,
            let track = currentTrack, let playback = localListeningPlayback,
            playback.seconds > 0, playback.seconds < 10, !playback.qualifiesForSync(trackDuration: duration),
@@ -1612,6 +1633,9 @@ final class PlayerService: ObservableObject {
                               resumeAt: TimeInterval? = nil) {
         let track = track.normalizedForLXPlayback()
 #if os(iOS)
+        contextTask?.cancel()
+        contextTask = nil
+        PlaybackDiagnostics.record(.resolving)
         if resumeAt == nil || currentTrack?.playbackKey != track.playbackKey {
             finishListeningPlayback()
             listeningPlayback = ListeningPlayback()
@@ -1935,6 +1959,9 @@ final class PlayerService: ObservableObject {
         }
         isPlaying = true
 
+#if os(iOS)
+        PlaybackDiagnostics.record(.playing)
+#endif
 #if !os(iOS)
         if !startScrobbled {
             startScrobbled = true
@@ -2238,11 +2265,24 @@ final class PlayerService: ObservableObject {
         // Personal FM is a stream, not a fixed list — restart it in place.
         guard context.kind != .fm else { return startFM() }
         #if os(iOS)
+        contextTask?.cancel()
+        if isStartingFM { leaveFM() }
+        heartbeatRequest = UUID()
         if context.kind == .heartbeat {
             Task { await playLocalHeartbeat() }
             return
         }
-        #endif
+        contextTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            do {
+                guard let resolved = try await resolve(context), !Task.isCancelled else { return }
+                contextTask = nil
+                play(tracks: resolved.tracks, source: resolved.source, context: context)
+            } catch {
+                if !Task.isCancelled { ToastCenter.shared.show(error.localizedDescription) }
+            }
+        }
+        #else
         Task {
             do {
                 guard let resolved = try await resolve(context) else { return }
@@ -2251,6 +2291,7 @@ final class PlayerService: ObservableObject {
                 ToastCenter.shared.show(error.localizedDescription)
             }
         }
+        #endif
     }
 
     // CarPlay uses the same context resolver as the in-app queue. Keeping this
@@ -2280,7 +2321,7 @@ final class PlayerService: ObservableObject {
             return (try await NeteaseAPI.playRecords(uid: uid, week: false).map(\.song), .none)
         case .heartbeat:
             #if os(iOS)
-            let tracks = try await LocalRadioRecommendations.load(seeds: LocalPlaylistStore.shared.radioSeeds)
+            let tracks = try await LocalRadioRecommendations.heartbeat()
             return (tracks, .none)
             #else
             // Regenerated from a fresh seed, the same way the Home card does it.

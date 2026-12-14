@@ -73,10 +73,61 @@ final class DownloadManager: NSObject, ObservableObject {
     @Published private(set) var batches: [Batch] = []
     @Published private(set) var singleKeys: Set<String> = []
 
-    var singleRecords: [Record] {
-        let collections = Collections(playlists: batches, singles: singleKeys)
+    private(set) var singleRecords: [Record] = []
+    private(set) var savedKeys = Set<String>()
+    private var byKey: [String: Record] = [:]
+
+    private func indexRecords() {
+        byKey = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        savedKeys = Set(byKey.keys)
         let grouped = Set(batches.flatMap(\.trackKeys))
-        return records.filter { collections.includesAsSingle($0.id, grouped: grouped) }
+        singleRecords = records.filter { singleKeys.contains($0.id) || !grouped.contains($0.id) }
+    }
+
+    struct Job: Codable {
+        let track: Track
+        let quality: String
+        var failure: String?
+    }
+    private var jobs: [String: Job] = [:]
+    private var batchTracks: [String: Track] = [:]
+    private static var queueURL: URL { applicationDirectory.appendingPathComponent("download-queue-v1.json") }
+    struct QueueSnapshot: Codable {
+        let jobs: [Job]
+        let batchTracks: [String: Track]
+
+        func remaining(saved: Set<String>) -> [Job] {
+            var seen = saved
+            return jobs.filter { seen.insert($0.track.playbackKey).inserted }
+        }
+    }
+
+    private func persistQueue() {
+        let running = tasks.keys.sorted() + pendingKeys
+        let ordered = (running + failedDownloads.keys.sorted()).compactMap { jobs[$0] }
+        do {
+            let snapshot = QueueSnapshot(jobs: ordered, batchTracks: batchTracks)
+            try JSONEncoder().encode(snapshot).write(to: Self.queueURL, options: .atomic)
+        } catch { ToastCenter.shared.show("无法保存下载队列，请检查可用空间") }
+    }
+
+    private func restoreQueue() {
+        guard FileManager.default.fileExists(atPath: Self.queueURL.path) else { return }
+        do {
+            let saved = try JSONDecoder().decode(QueueSnapshot.self, from: Data(contentsOf: Self.queueURL))
+            batchTracks = saved.batchTracks
+            for job in saved.remaining(saved: savedKeys) {
+                let key = job.track.playbackKey
+                let quality = AudioQuality(rawValue: job.quality) ?? .standard
+                if let failure = job.failure {
+                    jobs[key] = job
+                    failedDownloads[key] = FailedDownload(id: key, track: job.track, quality: quality, message: failure)
+                } else {
+                    enqueue(job.track, quality: quality, showsResultToast: false)
+                }
+            }
+            startPendingDownloads()
+        } catch { ToastCenter.shared.show("下载队列读取失败，请重新选择歌单补全") }
     }
 
     private var pendingKeys: [String] = []
@@ -110,6 +161,19 @@ final class DownloadManager: NSObject, ObservableObject {
 
     private override init() {
         super.init()
+        if IOSUITestMode.isEnabled {
+            if ProcessInfo.processInfo.arguments.contains("-imusic-ui-download-fixture") {
+                records = (1...200).map { index in
+                    let track = Track(id: index, name: "离线测试歌曲 \(index)", artists: [ArtistRef(id: 1, name: "测试歌手")],
+                                      album: AlbumRef(id: 1, name: "测试专辑", picUrl: nil), durationMS: 180_000, source: "wy")
+                    return Record(id: track.playbackKey, track: track, quality: "320k", qualityVerified: true,
+                                  fileName: "fixture-\(index)", createdAt: .now)
+                }
+                batches = [Batch(id: "fixture", title: "离线测试歌单", coverURL: nil, trackKeys: records.map(\.id))]
+                indexRecords()
+            }
+            return
+        }
         try? FileManager.default.createDirectory(at: Self.downloadDirectory,
                                                  withIntermediateDirectories: true)
         load()
@@ -121,11 +185,14 @@ final class DownloadManager: NSObject, ObservableObject {
             // Downloads from builds without collection metadata remain in Singles.
             singleKeys = Set(records.map(\.id))
         }
+        indexRecords()
+        restoreQueue()
     }
 
     func record(for track: Track) -> Record? {
         let key = track.normalizedForLXPlayback().playbackKey
-        return records.first { $0.id == key && FileManager.default.fileExists(atPath: $0.fileURL.path) }
+        guard let item = byKey[key], FileManager.default.fileExists(atPath: item.fileURL.path) else { return nil }
+        return item
     }
 
     func isDownloading(_ track: Track) -> Bool {
@@ -143,12 +210,37 @@ final class DownloadManager: NSObject, ObservableObject {
         queueTrack(item.track, quality: item.quality)
     }
 
+    func retryAll() {
+        for item in Array(failedDownloads.values) {
+            enqueue(item.track, quality: item.quality, showsResultToast: false)
+        }
+        persistQueue()
+        startPendingDownloads()
+    }
+
+    func complete(_ batch: Batch) {
+        let candidates = LocalPlaylistStore.shared.playlists.flatMap(\.tracks)
+        let fallback = Dictionary(candidates.map { ($0.playbackKey, $0) }, uniquingKeysWith: { first, _ in first })
+        var missing = 0
+        for key in batch.trackKeys where !savedKeys.contains(key) && activeDownloads[key] == nil {
+            guard let track = batchTracks[key] ?? failedDownloads[key]?.track ?? fallback[key] else {
+                missing += 1
+                continue
+            }
+            enqueue(track, quality: failedDownloads[key]?.quality ?? SettingsManager.shared.audioQuality, showsResultToast: false)
+        }
+        if missing > 0 { ToastCenter.shared.show("有 \(missing) 首缺少歌曲信息，请从原歌单重新下载") }
+        persistQueue()
+        startPendingDownloads()
+    }
+
     private func queueTrack(_ track: Track, quality: AudioQuality) {
         guard record(for: track) == nil else {
             ToastCenter.shared.show("歌曲已经下载")
             return
         }
         guard enqueue(track, quality: quality) else { return }
+        persistQueue()
         ToastCenter.shared.show("已加入下载队列")
         startPendingDownloads()
     }
@@ -157,6 +249,7 @@ final class DownloadManager: NSObject, ObservableObject {
     private func enqueue(_ track: Track, quality: AudioQuality, showsResultToast: Bool = true) -> Bool {
         let key = track.playbackKey
         guard activeDownloads[key] == nil else { return false }
+        jobs[key] = Job(track: track, quality: quality.rawValue)
         failedDownloads[key] = nil
         activeDownloads[key] = ActiveDownload(id: key, track: track, requestedQuality: quality,
                                               showsResultToast: showsResultToast)
@@ -183,6 +276,10 @@ final class DownloadManager: NSObject, ObservableObject {
                 self.activeDownloads[key] = nil
                 self.transferTasks[key] = nil
                 self.tasks[key] = nil
+                if self.failedDownloads[key] == nil { self.jobs[key] = nil }
+                // Successful jobs already have an atomic manifest entry. On restart
+                // remaining(saved:) skips them without rewriting a large queue per song.
+                if self.failedDownloads[key] != nil || self.activeDownloads.isEmpty { self.persistQueue() }
                 self.startPendingDownloads()
             }
             do {
@@ -219,6 +316,7 @@ final class DownloadManager: NSObject, ObservableObject {
                     let updated = [record] + records.filter { $0.id != key }
                     try save(updated)
                     records = updated
+                    indexRecords()
                 } catch {
                     try? FileManager.default.removeItem(at: destination)
                     throw error
@@ -234,6 +332,8 @@ final class DownloadManager: NSObject, ObservableObject {
                 } else {
                     message = "无法下载，请检查音源、网络及可用空间"
                 }
+                PlaybackDiagnostics.record(.downloadFailed)
+                jobs[key]?.failure = message
                 failedDownloads[key] = FailedDownload(id: key, track: normalized,
                                                      quality: requestedQuality, message: message)
                 if item.showsResultToast { ToastCenter.shared.show(message) }
@@ -256,19 +356,21 @@ final class DownloadManager: NSObject, ObservableObject {
         }
 
         guard saveCollections(updated, singles: singleKeys) else { return }
+        let membership = Set(updated.flatMap(\.trackKeys))
+        batchTracks = batchTracks.filter { membership.contains($0.key) }
+        for track in tracks { batchTracks[track.playbackKey] = track }
 
         let saved = Set(records.filter { FileManager.default.fileExists(atPath: $0.fileURL.path) }.map(\.id))
         let quality = SettingsManager.shared.audioQuality
         for track in tracks where !saved.contains(track.playbackKey) {
             enqueue(track, quality: quality, showsResultToast: false)
         }
+        persistQueue()
         ToastCenter.shared.show(batch.keys.isSubset(of: saved) ? "歌单已可离线播放" : "已加入歌单下载队列")
         startPendingDownloads()
     }
 
     func records(for batch: Batch) -> [Record] {
-        var byKey: [String: Record] = [:]
-        for record in records { byKey[record.id] = record }
         return batch.trackKeys.compactMap { byKey[$0] }
     }
 
@@ -278,6 +380,7 @@ final class DownloadManager: NSObject, ObservableObject {
             try data.write(to: Self.collectionsURL, options: .atomic)
             batches = playlists
             singleKeys = singles
+            indexRecords()
             return true
         } catch {
             ToastCenter.shared.show("无法保存下载列表，请检查可用空间")
@@ -296,26 +399,38 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     func cancel(_ download: ActiveDownload) {
+        jobs[download.id] = nil
         if let task = tasks[download.id] {
             task.cancel()
         } else {
             pendingKeys.removeAll { $0 == download.id }
             activeDownloads[download.id] = nil
         }
+        persistQueue()
     }
 
     func dismissFailure(_ download: FailedDownload) {
         failedDownloads[download.id] = nil
+        jobs[download.id] = nil
+        persistQueue()
     }
 
     func delete(_ record: Record) {
-        guard records.contains(record) else { return }
+        guard !IOSUITestMode.isEnabled, records.contains(record) else { return }
+        persistQueue()
         do {
-            if FileManager.default.fileExists(atPath: record.fileURL.path) {
-                try FileManager.default.removeItem(at: record.fileURL)
+            let updated = records.filter { $0.id != record.id }
+            let staged = record.fileURL.appendingPathExtension("removing")
+            let exists = FileManager.default.fileExists(atPath: record.fileURL.path)
+            if exists { try FileManager.default.moveItem(at: record.fileURL, to: staged) }
+            do { try save(updated) }
+            catch {
+                if exists { try FileManager.default.moveItem(at: staged, to: record.fileURL) }
+                throw error
             }
-            records.removeAll { $0.id == record.id }
-            try save(records)
+            records = updated
+            indexRecords()
+            if exists { try FileManager.default.removeItem(at: staged) }
         } catch {
             ToastCenter.shared.show("无法更新下载记录，请重试")
         }
@@ -345,6 +460,14 @@ final class DownloadManager: NSObject, ObservableObject {
     private func load() {
         guard let data = try? Data(contentsOf: Self.manifestURL),
               let stored = try? JSONDecoder().decode([Record].self, from: data) else { return }
+        let files = Set(stored.map(\.fileName))
+        let directory = Self.downloadDirectory
+        for staged in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] where staged.pathExtension == "removing" {
+            let original = staged.deletingPathExtension()
+            if files.contains(original.lastPathComponent) {
+                try? FileManager.default.moveItem(at: staged, to: original)
+            } else { try? FileManager.default.removeItem(at: staged) }
+        }
         records = stored.filter {
             !$0.fileName.isEmpty && !$0.fileName.contains("/") && $0.fileName != "." && $0.fileName != ".."
                 && FileManager.default.fileExists(atPath: $0.fileURL.path)
@@ -422,6 +545,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
         Task { @MainActor [weak self] in
             guard let self, self.transferTasks[key] === downloadTask,
                   var item = self.activeDownloads[key] else { return }
+            guard item.fraction.map({ Int($0 * 100) }) != fraction.map({ Int($0 * 100) }) else { return }
             item.fraction = fraction
             self.activeDownloads[key] = item
         }

@@ -40,6 +40,8 @@ public struct IOSMainWindow: View {
                 PlaybackDiagnostics.record(.memoryWarning)
             }
             .onAppear {
+                _ = DownloadManager.shared
+                if BackupHistory.shared.files.isEmpty { BackupHistory.shared.schedule() }
                 if let result = UserDefaults.standard.string(forKey: LibraryRestore.resultKey) {
                     toasts.show(result)
                     UserDefaults.standard.removeObject(forKey: LibraryRestore.resultKey)
@@ -101,9 +103,15 @@ public struct IOSMainWindow: View {
                 }
             }
             .onChange(of: selectedTab) { previous, tab in
+                if let event = PlaybackDiagnostics.Event(rawValue: String(describing: tab)) {
+                    PlaybackDiagnostics.record(event)
+                }
                 guard tab == .search else { return }
                 previousSearchTab = previous
                 popToRoot(.search)
+            }
+            .onChange(of: player.showNowPlaying) { _, shown in
+                PlaybackDiagnostics.record(shown ? .playerOpened : .playerClosed)
             }
             .onChange(of: router.pending) { _, request in
                 guard let request else { return }

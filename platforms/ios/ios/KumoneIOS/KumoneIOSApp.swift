@@ -47,8 +47,8 @@ final class MoumusicAppDelegate: NSObject, UIApplicationDelegate {
     private func handleProviderRefresh(_ task: BGAppRefreshTask) {
         scheduleProviderRefresh()
         let work = Task { @MainActor in
-            await MusicSessionRefreshCoordinator.shared.refreshIfNeeded(force: true)
-            task.setTaskCompleted(success: true)
+            let success = await MusicSessionRefreshCoordinator.shared.refreshIfNeeded()
+            task.setTaskCompleted(success: success && !Task.isCancelled)
         }
         task.expirationHandler = { work.cancel() }
     }

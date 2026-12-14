@@ -332,6 +332,17 @@ struct FMView: View {
                     }
                     .buttonStyle(.interactiveCard)
                     .accessibilityLabel("播放电台推荐：\(item.name)，\(item.artistNames)")
+                    #if os(iOS)
+                    .contextMenu {
+                        Button("为什么推荐这首歌？", systemImage: "info.circle") {
+                            ToastCenter.shared.show(LocalRadioRecommendations.reason(for: item, seeds: previewSeeds))
+                        }
+                        Button("减少推荐这首歌", systemImage: "hand.thumbsdown") {
+                            localLibrary.recordRadioFeedback(item, finished: false)
+                            recommendations.removeAll { $0.playbackKey == item.playbackKey }
+                        }
+                    }
+                    #endif
                 }
             }
         }
@@ -349,7 +360,7 @@ struct FMView: View {
         guard !seeds.isEmpty else { return }
         defer { if request == recommendationRequest { isLoadingRecommendations = false } }
         do {
-            let tracks = try await LocalRadioRecommendations.load(seeds: seeds)
+            let tracks = try await LocalRadioRecommendations.radio(seeds: seeds)
             guard !Task.isCancelled, request == recommendationRequest, seeds == localLibrary.radioSeeds else { return }
             previewSeeds = seeds
             recommendations = tracks

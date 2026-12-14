@@ -13,7 +13,11 @@ public final class PlaybackDiagnostics: NSObject, MXMetricManagerSubscriber, @un
         record(.launch)
     }
 
-    enum Event: String { case launch, sourceUnavailable, resolutionFailed, mediaFailed, memoryWarning }
+    enum Event: String {
+        case launch, sourceUnavailable, resolutionFailed, mediaFailed, memoryWarning
+        case home, new, radio, library, search, playerOpened, playerClosed
+        case startRadio, next, pause, resolving, playing, backupFailed, downloadFailed
+    }
 
     @MainActor static func record(_ event: Event, defaults: UserDefaults = .standard) {
         var events = defaults.stringArray(forKey: eventsKey) ?? []

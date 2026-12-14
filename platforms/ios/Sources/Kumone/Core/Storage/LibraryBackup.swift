@@ -28,6 +28,8 @@ enum LibraryBackup {
             "exportedAt": now.ISO8601Format(),
             "preferences": values(for: preferences),
             "listeningHistory": defaults.stringArray(forKey: "imusic.radioListeningHistory.v1") ?? [],
+            "radioCompleted": defaults.stringArray(forKey: "imusic.radio.completed.v1") ?? [],
+            "radioSkipped": defaults.stringArray(forKey: "imusic.radio.skipped.v1") ?? [],
             "searchHistory": defaults.stringArray(forKey: "moumusic.searchHistory.v1") ?? [],
             "lxSourceSelection": values(for: ["lx.selectedSource", "lx.enabledSources"])
         ]
@@ -58,7 +60,9 @@ enum LibraryBackup {
         guard JSONSerialization.isValidJSONObject(document) else {
             throw CocoaError(.propertyListWriteInvalid, userInfo: [NSLocalizedDescriptionKey: "备份包含无法保存的配置值。"])
         }
-        return try JSONSerialization.data(withJSONObject: document)
+        let data = try JSONSerialization.data(withJSONObject: document)
+        try LibraryRestore.checkSize(data.count)
+        return data
     }
 
     private static func decode(_ data: Data?) throws -> Any? {
@@ -75,13 +79,71 @@ enum LibraryBackup {
     }
 }
 
+@MainActor final class BackupHistory: ObservableObject {
+    static let shared = BackupHistory()
+    static let directory = URL.applicationSupportDirectory.appendingPathComponent("LibraryBackups", isDirectory: true)
+    @Published private(set) var files: [URL] = []
+    @Published private(set) var error: String?
+    private var pending: Task<Void, Never>?
+
+    private init() {
+        files = Self.snapshots(in: Self.directory)
+    }
+
+    nonisolated static func snapshots(in directory: URL) -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix("iMusic-") }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    nonisolated static func save(_ data: Data, in directory: URL, now: Date = .now) throws -> [URL] {
+        _ = try LibraryRestore(data: data)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let stamp = Int64(now.timeIntervalSince1970 * 1000)
+        let destination = directory.appendingPathComponent("iMusic-\(stamp).json")
+        try data.write(to: destination, options: [.atomic, .completeFileProtection])
+        let files = snapshots(in: directory)
+        for file in files.dropFirst(3) { try FileManager.default.removeItem(at: file) }
+        return Array(files.prefix(3))
+    }
+
+    func schedule(immediate: Bool = false) {
+        guard !IOSUITestMode.isEnabled else { return }
+        pending?.cancel()
+        guard UserDefaults.standard.object(forKey: "imusic.autoBackup") as? Bool != false else { return }
+        pending = Task {
+            do {
+                if !immediate { try await Task.sleep(for: .seconds(5)) }
+                let directory = Self.directory
+                let result = try await Self.capture(in: directory)
+                try Task.checkCancellation()
+                files = result
+                error = nil
+            } catch is CancellationError { return }
+            catch {
+                self.error = "自动备份失败：\(error.localizedDescription)"
+                PlaybackDiagnostics.record(.backupFailed)
+            }
+        }
+    }
+
+    @concurrent private static func capture(in directory: URL) async throws -> [URL] {
+        try Task.checkCancellation()
+        let data = try LibraryBackup.export()
+        try Task.checkCancellation()
+        return try save(data, in: directory)
+    }
+}
+
 struct LibraryBackupDocument: FileDocument {
     static let readableContentTypes = [UTType.json]
     let data: Data
 
     @concurrent static func prepare() async throws -> LibraryBackupDocument {
         try Task.checkCancellation()
-        return try LibraryBackupDocument(data: LibraryBackup.export())
+        let data = try LibraryBackup.export()
+        _ = try LibraryRestore(data: data)
+        return LibraryBackupDocument(data: data)
     }
 
     init(data: Data) {

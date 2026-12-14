@@ -320,7 +320,12 @@ final class LocalPlaylistStore: ObservableObject {
     private let listeningHistoryKey = "imusic.radioListeningHistory.v1"
     @Published private(set) var listeningHistory: [String]
     @Published private var completed = Set<String>()
-    @Published private var skipped = Set<String>()
+    @Published private(set) var skipped = Set<String>()
+
+    private func saveFeedback() {
+        defaults.set(Array(completed), forKey: "imusic.radio.completed.v1")
+        defaults.set(skipped.sorted(), forKey: "imusic.radio.skipped.v1")
+    }
 
     var radioSeeds: [Track] {
         LocalRadioRecommendations.seeds(favorites: favoriteTracks, recent: recentTracks,
@@ -334,12 +339,16 @@ final class LocalPlaylistStore: ObservableObject {
             completed.insert(key)
         } else {
             completed.remove(key)
+            if skipped.count >= 100, !skipped.contains(key), let oldest = recentTracks.last(where: { skipped.contains($0.playbackKey) })?.playbackKey ?? skipped.first {
+                skipped.remove(oldest)
+            }
             skipped.insert(key)
         }
+        saveFeedback()
     }
 
     func recordQualifiedListen(_ track: Track) {
-        skipped.remove(track.playbackKey)
+        if skipped.remove(track.playbackKey) != nil { saveFeedback() }
         listeningHistory.insert(track.playbackKey, at: 0)
         listeningHistory = Array(listeningHistory.prefix(100))
         defaults.set(listeningHistory, forKey: listeningHistoryKey)
@@ -354,6 +363,8 @@ final class LocalPlaylistStore: ObservableObject {
         self.defaults = defaults
         #if os(iOS)
         listeningHistory = Array((defaults.stringArray(forKey: listeningHistoryKey) ?? []).prefix(100))
+        completed = Set((defaults.stringArray(forKey: "imusic.radio.completed.v1") ?? []).prefix(100))
+        skipped = Set((defaults.stringArray(forKey: "imusic.radio.skipped.v1") ?? []).prefix(100))
         #endif
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -397,8 +408,8 @@ final class LocalPlaylistStore: ObservableObject {
         recentTracks = Array(recentTracks.prefix(100))
         #if os(iOS)
         let keys = Set(recentTracks.map(\.playbackKey))
-        skipped.formIntersection(keys)
         completed.formIntersection(keys)
+        saveFeedback()
         #endif
         guard let data = try? JSONEncoder().encode(recentTracks) else { return }
         defaults.set(data, forKey: recentTracksKey)
@@ -417,6 +428,9 @@ final class LocalPlaylistStore: ObservableObject {
             favoriteTracks.remove(at: index)
         } else {
             favoriteTracks.insert(track.normalizedForLXPlayback(), at: 0)
+            #if os(iOS)
+            if skipped.remove(track.playbackKey) != nil { saveFeedback() }
+            #endif
         }
         persistFavorites()
     }
@@ -789,6 +803,9 @@ final class LocalPlaylistStore: ObservableObject {
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(playlists) else { return }
         defaults.set(data, forKey: key)
+        #if os(iOS)
+        if defaults === UserDefaults.standard { BackupHistory.shared.schedule() }
+        #endif
         if notifySync { notifyLXSync() }
     }
 
@@ -800,6 +817,9 @@ final class LocalPlaylistStore: ObservableObject {
     private func persistFavorites(notifySync: Bool = true) {
         guard let data = try? JSONEncoder().encode(favoriteTracks) else { return }
         defaults.set(data, forKey: favoritesKey)
+        #if os(iOS)
+        if defaults === UserDefaults.standard { BackupHistory.shared.schedule() }
+        #endif
         if notifySync { notifyLXSync() }
     }
 

@@ -3,6 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct RestoreControls: View {
+    @ObservedObject private var history = BackupHistory.shared
+    @AppStorage("imusic.autoBackup") private var automatic = true
     @State private var importing = false
     @State private var busy = false
     @State private var preview: LibraryRestore?
@@ -10,6 +12,21 @@ struct RestoreControls: View {
     @State private var staged = FileManager.default.fileExists(atPath: LibraryRestore.pending.path)
 
     var body: some View {
+        Toggle("自动备份到本机", isOn: $automatic)
+            .onChange(of: automatic) { _, _ in history.schedule(immediate: true) }
+        if let error = history.error { Text(error).font(.footnote) }
+        if !history.files.isEmpty {
+            Menu("从本机历史备份恢复") {
+                ForEach(history.files, id: \.self) { file in
+                    let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                    Button(date?.formatted(date: .abbreviated, time: .standard) ?? file.lastPathComponent) {
+                        read(.success(file))
+                    }
+                }
+            }
+            .disabled(busy || staged)
+        }
+        Text("本机保留最近 3 份自动备份。卸载或换签前，请导出完整备份到“文件”。").font(.footnote)
         Button {
             if staged {
                 do {
@@ -25,12 +42,7 @@ struct RestoreControls: View {
         .disabled(busy)
         .accessibilityIdentifier("restoreLibraryBackup")
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .plainText, .data]) { result in
-            busy = true
-            Task { @MainActor in
-                defer { busy = false }
-                do { preview = try await LibraryRestore.preview(result.get()) }
-                catch { message = error.localizedDescription }
-            }
+            read(result)
         }
         .alert("恢复备份？", isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } }), presenting: preview) { backup in
             Button("确认恢复") {
@@ -51,6 +63,15 @@ struct RestoreControls: View {
             Button("关闭", role: .cancel) {}
         } message: { Text(message ?? "") }
         if staged { Text("请从多任务界面关闭 iMusic 后重新打开，完成恢复。") .font(.footnote) }
+    }
+
+    private func read(_ result: Result<URL, Error>) {
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do { preview = try await LibraryRestore.preview(result.get()) }
+            catch { message = error.localizedDescription }
+        }
     }
 }
 #endif

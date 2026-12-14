@@ -109,7 +109,8 @@ struct LXSourceManagerView: View {
         )) {
             Button("删除", role: .destructive) {
                 if let sourceToDelete {
-                    lxStore.remove(sourceToDelete)
+                    do { try lxStore.remove(sourceToDelete) }
+                    catch { ToastCenter.shared.show("音源删除失败：\(error.localizedDescription)") }
                 }
                 sourceToDelete = nil
             }

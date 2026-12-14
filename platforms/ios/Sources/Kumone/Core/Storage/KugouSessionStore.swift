@@ -56,18 +56,19 @@ final class KugouSessionStore: ObservableObject {
         sessionRevision &+= 1
     }
 
-    func refreshProfile() async {
-        guard let storedCookie else { return }
-        guard let profile = try? await KugouAPI.shared.profile(cookie: storedCookie) else {
-            signOut()
-            return
+    @discardableResult func refreshProfile() async -> Bool {
+        let revision = sessionRevision
+        guard let storedCookie, !Task.isCancelled,
+              let profile = try? await KugouAPI.shared.profile(cookie: storedCookie),
+              !Task.isCancelled, revision == sessionRevision, self.storedCookie == storedCookie else { return false }
+        if let refreshedCookie = profile.refreshedCookie {
+            do { try ProviderSessionSupport.writeCookie(refreshedCookie, service: keychainService) }
+            catch { return false }
+            self.storedCookie = refreshedCookie
         }
         profileName = profile.name
         isLoggedIn = true
-        if let refreshedCookie = profile.refreshedCookie {
-            try? ProviderSessionSupport.writeCookie(refreshedCookie, service: keychainService)
-            self.storedCookie = refreshedCookie
-        }
+        return true
     }
 
     func signOut() {

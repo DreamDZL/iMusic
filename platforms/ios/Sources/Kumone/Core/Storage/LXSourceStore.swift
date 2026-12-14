@@ -100,10 +100,11 @@ final class LXSourceStore: ObservableObject {
         let source = try decodeSourceData(data, suggestedName: suggestedName, sourceURL: sourceURL)
 
         let replacedIDs = Set(sources.filter { $0.id == source.id || $0.name == source.name }.map(\.id))
-        sources.removeAll { replacedIDs.contains($0.id) }
+        var updated = sources.filter { !replacedIDs.contains($0.id) }
+        updated.append(source)
+        updated.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        try persist(updated)
         enabledIDs.removeAll { replacedIDs.contains($0) }
-        sources.append(source)
-        sources.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         if !enabledIDs.contains(source.id) {
             enabledIDs.append(source.id)
         }
@@ -112,7 +113,7 @@ final class LXSourceStore: ObservableObject {
         // source and making a successful import look like it did nothing.
         selectedID = source.id
         UserDefaults.standard.set(source.id, forKey: Self.selectedKey)
-        persist()
+        persistEnabled()
         sourceConfigurationDidChange()
     }
 
@@ -180,8 +181,7 @@ final class LXSourceStore: ObservableObject {
         guard replacement != source else { return false }
         var updated = sources
         updated[index] = replacement
-        try JSONEncoder().encode(updated).write(to: Self.fileURL, options: .atomic)
-        sources = updated
+        try persist(updated)
         sourceConfigurationDidChange()
         return true
     }
@@ -280,10 +280,10 @@ final class LXSourceStore: ObservableObject {
         sourceConfigurationDidChange()
     }
 
-    func remove(_ source: Source) {
+    func remove(_ source: Source) throws {
         let previousSelectedID = selectedID
         let sourceExisted = sources.contains { $0.id == source.id }
-        sources.removeAll { $0.id == source.id }
+        try persist(sources.filter { $0.id != source.id })
         enabledIDs.removeAll { $0 == source.id }
         if selectedID == source.id {
             selectedID = enabledIDs.first
@@ -292,7 +292,6 @@ final class LXSourceStore: ObservableObject {
            !sources.contains(where: { $0.id == currentSelection }) {
             selectedID = enabledIDs.first
         }
-        persist()
         if let selectedID {
             UserDefaults.standard.set(selectedID, forKey: Self.selectedKey)
         } else {
@@ -770,12 +769,13 @@ final class LXSourceStore: ObservableObject {
         )
     }
 
-    private func persist() {
-        try? FileManager.default.createDirectory(at: Self.directoryURL, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(sources) {
-            try? data.write(to: Self.fileURL, options: .atomic)
-        }
-        persistEnabled()
+    private func persist(_ updated: [Source]) throws {
+        try FileManager.default.createDirectory(at: Self.directoryURL, withIntermediateDirectories: true)
+        try JSONEncoder().encode(updated).write(to: Self.fileURL, options: .atomic)
+        sources = updated
+        #if os(iOS)
+        BackupHistory.shared.schedule()
+        #endif
     }
 
     private func persistEnabled() {

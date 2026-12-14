@@ -76,6 +76,7 @@ jobs:
           if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
             ui_tests=(
               -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLandscapeArtworkLyricsSelectionAndDownloadsEntry
+              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testDownloadedPlaylistSpacingAndScroll
               -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLibrarySyncEntryNavigatesFromLibrary
               -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRecommendedPlaylistBadgesDoNotChangeCoverLayout
               -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRadioShowsIMusicRecommendationEntry

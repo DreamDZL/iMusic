@@ -6,14 +6,18 @@ struct LibraryRestore: Sendable {
     let summary: String
     static let pending = URL.applicationSupportDirectory.appendingPathComponent("pending-restore.json")
     static let resultKey = "imusic.restoreResult"
-    static let limit = 64 * 1024 * 1024
+    static let limit = 128 * 1024 * 1024
+
+    static func checkSize(_ size: Int) throws {
+        guard size <= limit else { throw Failure.tooLarge }
+    }
 
     enum Failure: LocalizedError {
         case invalid, tooLarge
         var errorDescription: String? {
             switch self {
             case .invalid: "备份格式或内容无效，请选择 iMusic 导出的完整备份。"
-            case .tooLarge: "备份超过 64 MB，无法安全读取。"
+            case .tooLarge: "备份超过 128 MB，请精简自定义封面或音源后重试。"
             }
         }
     }
@@ -23,7 +27,12 @@ struct LibraryRestore: Sendable {
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        let data = try file.read(upToCount: limit + 1) ?? Data()
+        var data = Data()
+        while let chunk = try file.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            try checkSize(data.count + chunk.count)
+            data.append(chunk)
+        }
         try Task.checkCancellation()
         return try LibraryRestore(data: data)
     }
@@ -44,7 +53,7 @@ struct LibraryRestore: Sendable {
     static func applyPending() {
         guard FileManager.default.fileExists(atPath: pending.path) else { return }
         do {
-            let backup = try Contents(Data(contentsOf: pending))
+            let backup = try Contents(Data(contentsOf: pending, options: .mappedIfSafe))
             try backup.merge(defaults: .standard, sourcesURL: LXSourceStore.fileURL)
             try FileManager.default.removeItem(at: pending)
             UserDefaults.standard.set("备份已恢复", forKey: resultKey)
@@ -75,7 +84,7 @@ struct LibraryRestore: Sendable {
         let settings: [String: Any]
 
         init(_ data: Data) throws {
-            guard data.count <= LibraryRestore.limit else { throw Failure.tooLarge }
+            try LibraryRestore.checkSize(data.count)
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   json["formatVersion"] as? Int == 1, json["exportedAt"] is String,
                   let preferences = json["preferences"] as? [String: Any],
@@ -152,7 +161,8 @@ struct LibraryRestore: Sendable {
             for (key, incoming) in [("imusic.localFavorites.v1", favorites), ("imusic.recentTracks.v1", recent)] {
                 changes[key] = try encoder.encode(union(existing(key, Track.self), incoming))
             }
-            for (field, key) in [("listeningHistory", "imusic.radioListeningHistory.v1"), ("searchHistory", "moumusic.searchHistory.v1")] {
+            for (field, key) in [("listeningHistory", "imusic.radioListeningHistory.v1"), ("searchHistory", "moumusic.searchHistory.v1"),
+                                 ("radioCompleted", "imusic.radio.completed.v1"), ("radioSkipped", "imusic.radio.skipped.v1")] {
                 let old = defaults.stringArray(forKey: key) ?? []
                 let incoming = root[field] as? [String] ?? []
                 let known = Set(old)

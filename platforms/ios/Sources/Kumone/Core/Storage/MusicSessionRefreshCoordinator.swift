@@ -5,8 +5,7 @@ import Foundation
 public final class MusicSessionRefreshCoordinator {
     public static let shared = MusicSessionRefreshCoordinator()
 
-    private let interval: TimeInterval = 12 * 60 * 60
-    private let lastRefreshKey = "moumusic.provider-sessions.last-refresh"
+    private let lastRefreshKey = "moumusic.provider-sessions.last-refresh."
     private var isRefreshing = false
 
     private init() {}
@@ -15,16 +14,35 @@ public final class MusicSessionRefreshCoordinator {
     /// iOS may suspend arbitrary background network work, so this is invoked
     /// both when the scene becomes active and from any permitted background
     /// refresh entry point in the app shell.
-    public func refreshIfNeeded(force: Bool = false) async {
-        guard !isRefreshing else { return }
-        let last = UserDefaults.standard.double(forKey: lastRefreshKey)
-        guard force || last == 0 || Date().timeIntervalSince1970 - last >= interval else { return }
-
+    @discardableResult public func refreshIfNeeded(force: Bool = false) async -> Bool {
+        guard !isRefreshing, !Task.isCancelled else { return false }
         isRefreshing = true
         defer { isRefreshing = false }
-        await QQMusicSessionStore.shared.refreshProfile()
-        await KugouSessionStore.shared.refreshProfile()
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastRefreshKey)
+        let defaults = UserDefaults.standard
+        func due(_ provider: String) -> Bool {
+            let elapsed = Date().timeIntervalSince1970 - defaults.double(forKey: lastRefreshKey + provider)
+            return force || elapsed < 0 || elapsed >= 12 * 60 * 60
+        }
+        var success = true
+        let qq = QQMusicSessionStore.shared
+        if qq.isLoggedIn, due("qq") {
+            let revision = qq.sessionRevision
+            let sync = QQMusicPlaylistSyncStore.shared
+            let previous = sync.lastRefreshedAt
+            await sync.refresh(force: true)
+            guard !Task.isCancelled else { return false }
+            if qq.sessionRevision == revision, sync.hasValidatedSnapshot(for: revision),
+               sync.lastRefreshedAt != previous, sync.warningMessage == nil {
+                defaults.set(Date().timeIntervalSince1970, forKey: lastRefreshKey + "qq")
+            } else { success = false }
+        }
+        let kugou = KugouSessionStore.shared
+        if kugou.isLoggedIn, due("kg") {
+            if await kugou.refreshProfile(), !Task.isCancelled {
+                defaults.set(Date().timeIntervalSince1970, forKey: lastRefreshKey + "kg")
+            } else { success = false }
+        }
+        return success && !Task.isCancelled
     }
 }
 #endif

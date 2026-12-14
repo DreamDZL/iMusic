@@ -735,7 +735,7 @@ struct LocalPlaylistDetailView: View {
                             .frame(minHeight: 260)
                     } else {
                         TrackListView(
-                            tracks: filteredTracks(playlist.tracks),
+                            tracks: Self.filteredTracks(playlist.tracks, query: playlistQuery),
                             source: .none,
                             onRemoved: { track in
                                 store.remove(track, from: playlistID)
@@ -767,7 +767,7 @@ struct LocalPlaylistDetailView: View {
                           systemImage: isSelectingTracks ? "checkmark" : "checklist")
                 }
                 if isSelectingTracks, let playlist = store.playlist(id: playlistID) {
-                    let keys = Set(filteredTracks(playlist.tracks).map(\.playbackKey))
+                    let keys = Set(Self.filteredTracks(playlist.tracks, query: playlistQuery).map(\.playbackKey))
                     let allSelected = !keys.isEmpty && keys.isSubset(of: selectedTrackKeys)
                     Button(allSelected ? "取消全选" : "全选") {
                         if allSelected { selectedTrackKeys.subtract(keys) }
@@ -847,8 +847,8 @@ struct LocalPlaylistDetailView: View {
         .searchable(text: $playlistQuery, prompt: "搜索此歌单")
     }
 
-    private func filteredTracks(_ tracks: [Track]) -> [Track] {
-        let query = playlistQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func filteredTracks(_ tracks: [Track], query: String) -> [Track] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return tracks }
         return tracks.filter { track in
             track.name.localizedCaseInsensitiveContains(query)

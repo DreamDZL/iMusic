@@ -14,6 +14,66 @@ import Testing
 }
 @Suite struct ListeningSyncTests {
     #if os(iOS)
+    @MainActor @Test func largeLibraryBackupSearchAndRotation() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let absent = directory.appendingPathComponent("absent")
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let tracks = (1...3000).map { makeTrack($0, title: "Song \($0)") }
+        let library = LocalPlaylistStore(defaults: defaults)
+        let id = try #require(library.create(name: "Large", tracks: tracks))
+        library.recordRecent(tracks[0])
+        library.recordRadioFeedback(tracks[0], finished: false)
+        let backup = try LibraryBackup.export(defaults: defaults, sourcesURL: absent, downloadsURL: absent, collectionsURL: absent)
+        for n in 1...4 {
+            _ = try BackupHistory.save(backup, in: directory, now: Date(timeIntervalSince1970: Double(10000 + n)))
+        }
+        let files = BackupHistory.snapshots(in: directory)
+        #expect(files.count == 3)
+        #expect(files.last?.lastPathComponent == "iMusic-10002000.json")
+        let preview = try await LibraryRestore.preview(try #require(files.first))
+        defaults.removePersistentDomain(forName: suite)
+        try LibraryRestore.Contents(preview.data).merge(defaults: defaults, sourcesURL: absent)
+        let restored = LocalPlaylistStore(defaults: defaults)
+        let songs = try #require(restored.playlist(id: id)?.tracks)
+        #expect(songs.count == 3000)
+        #expect(LocalPlaylistDetailView.filteredTracks(songs, query: " song 3000 ").map(\.id) == [3000])
+        #expect(restored.skipped.contains(tracks[0].playbackKey))
+        try LibraryRestore.checkSize(LibraryRestore.limit)
+        #expect(throws: LibraryRestore.Failure.self) { try LibraryRestore.checkSize(LibraryRestore.limit + 1) }
+        #expect(throws: LibraryRestore.Failure.self) { try BackupHistory.save(Data("{}".utf8), in: directory) }
+        #expect(BackupHistory.snapshots(in: directory) == files)
+    }
+
+    @Test func queueRecoveryPreservesQualityAndFailuresAndSkipsSavedTracks() throws {
+        let first = DownloadManager.Job(track: makeTrack(1), quality: "standard")
+        let second = DownloadManager.Job(track: makeTrack(2), quality: "lossless", failure: "retry")
+        let queue = DownloadManager.QueueSnapshot(jobs: [first, second, second], batchTracks: [first.track.playbackKey: first.track])
+        let data = try JSONEncoder().encode(queue)
+        let restored = try JSONDecoder().decode(DownloadManager.QueueSnapshot.self, from: data)
+        let pending = restored.remaining(saved: [first.track.playbackKey])
+        #expect(pending.count == 1)
+        #expect(pending.first?.quality == "lossless")
+        #expect(pending.first?.failure == "retry")
+        #expect(restored.batchTracks[first.track.playbackKey]?.id == 1)
+    }
+
+    @Test func dailyRecommendationWeightsAndExclusions() {
+        let similar = (1...35).map { makeTrack($0) }
+        let cloud = (101...130).map { makeTrack($0) }
+        let fresh = (201...212).map { makeTrack($0) }
+        let mixed = LocalRadioRecommendations.dailyMix(similar: similar, cloud: cloud, day: 0, discovery: fresh,
+                                                        excluded: [similar[0].playbackKey])
+        #expect(mixed.count == 30)
+        #expect(mixed.prefix(20).filter { $0.id < 100 }.count == 12)
+        #expect(mixed.prefix(20).filter { $0.id > 200 }.count == 3)
+        #expect(!mixed.contains { $0.id == 1 })
+    }
+
     @MainActor @Test func exportedLibraryRestoresIntoExistingLibrary() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

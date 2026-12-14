@@ -711,6 +711,33 @@ final class KumoneIOSUITests: XCTestCase {
     }
 
     @MainActor
+    func testDownloadedPlaylistSpacingAndScroll() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-imusic-ui-testing", "-imusic-ui-player-fixture", "-imusic-ui-download-fixture"]
+        app.launch()
+        app.tabBars.buttons["资料库"].tap()
+        app.descendants(matching: .any)["libraryDownloads"].firstMatch.tap()
+        let playlist = app.descendants(matching: .any)["downloadBatch-fixture"].firstMatch
+        XCTAssertTrue(playlist.waitForExistence(timeout: 10))
+        playlist.tap()
+        let first = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "离线测试歌曲 1", "离线测试歌曲 1,")).firstMatch
+        let second = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "离线测试歌曲 2", "离线测试歌曲 2,")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertEqual(second.frame.midY - first.frame.midY, 62, accuracy: 3)
+        let player = app.buttons["miniPlayerOpenNowPlaying"]
+        XCTAssertTrue(player.waitForExistence(timeout: 5))
+        XCTAssertLessThan(first.frame.maxY, player.frame.minY)
+        let before = first.frame.minY
+        app.swipeUp()
+        XCTAssertTrue(!first.exists || first.frame.minY < before)
+        let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        capture.name = "iMusic-downloaded-playlist-scroll"
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
     func testLandscapeArtworkLyricsSelectionAndDownloadsEntry() {
         XCUIDevice.shared.orientation = .portrait
         defer { XCUIDevice.shared.orientation = .portrait }
