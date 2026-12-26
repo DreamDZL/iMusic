@@ -166,7 +166,9 @@ jobs:
             echo "The iMusic IPA must not contain a custom Live Activity or widget extension" >&2
             exit 1
           fi
-          ditto -c -k --sequesterRsrc --keepParent dist/Payload "dist/imusic_ios_${RELEASE_VERSION}.ipa"
+          # Write to a seekable file so ESign can read CRC and sizes from local ZIP headers.
+          cd dist
+          python3 -m zipfile -c "imusic_ios_${RELEASE_VERSION}.ipa" Payload
 
       - name: Inspect IPA contents
         working-directory: platforms/ios/ios
