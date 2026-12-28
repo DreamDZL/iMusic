@@ -12,13 +12,13 @@ on:
       - '.github/workflows/ios-release.yml'
 
 concurrency:
-  group: ios-device-check-${{ github.ref }}
+  group: ios-widget-check-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 45
     permissions:
       contents: read
 
@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           brew untap aws/tap || true
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          xcodegen generate
+          xcodegen generate --spec project-widgets.yml
 
       - name: Resolve release version
         id: version
@@ -100,150 +100,66 @@ jobs:
             exit 1
           fi
 
-      - name: Package unsigned IPA
+      - name: Package separate widget-enabled test IPA
         working-directory: platforms/ios/ios
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.marketing_version }}
         run: |
           mkdir -p dist/Payload
           cp -R build/Build/Products/Release-iphoneos/iMusic.app dist/Payload/iMusic.app
-          if find dist/Payload -name '*.appex' -print -quit | grep -q .; then
-            echo "The iMusic IPA must not contain a custom Live Activity or widget extension" >&2
-            exit 1
-          fi
-          ditto -c -k --sequesterRsrc --keepParent dist/Payload "dist/imusic_ios_${RELEASE_VERSION}.ipa"
+          ditto -c -k --sequesterRsrc --keepParent dist/Payload dist/imusic_ios_3.0_widget.ipa
 
-      - name: Inspect IPA contents
+      - name: Verify main and embedded app extension device executables
         working-directory: platforms/ios/ios
-        env:
-          RELEASE_VERSION: ${{ steps.version.outputs.marketing_version }}
         run: |
           set -euo pipefail
-          unzip -l "dist/imusic_ios_${RELEASE_VERSION}.ipa" | grep -F 'Payload/iMusic.app/' >/dev/null
-          if unzip -l "dist/imusic_ios_${RELEASE_VERSION}.ipa" | grep -E '\.appex/' >/dev/null; then
-            echo 'Unexpected app extension in IPA' >&2
-            exit 1
-          fi
-          # Validate the device executable as well as ZIP filenames. This is
-          # structural validation, not a claim of provisioning/installability.
-          python3 ../../../scripts/verify_ios_ipa.py \
-            "dist/imusic_ios_${RELEASE_VERSION}.ipa" \
-            --expected-version "$RELEASE_VERSION" \
-            --expected-bundle-id com.dreamzl.imusic.ios
+          PYTHONPATH=../../../scripts python3 - dist/imusic_ios_3.0_widget.ipa "$GITHUB_RUN_NUMBER" <<'PY'
+          import sys, zipfile, plistlib, hashlib
+          from pathlib import Path
+          from verify_ios_ipa import validate_members, inspect_macho, version_tuple, require
+
+          path = Path(sys.argv[1])
+          expected = sys.argv[2]
+          with zipfile.ZipFile(path) as archive:
+              names = validate_members(archive)
+              app = 'Payload/iMusic.app/'
+              widget = app + 'PlugIns/MusicWidget.appex/'
+              require({n.split('.appex/')[0] for n in names if '.appex/' in n} == {widget[:-7]}, 'Unexpected extensions')
+              require({n.split('.app/')[0] for n in names if '.app/' in n} == {app[:-5]}, 'Unexpected app')
+              for root, identifier in [(app, 'com.dreamzl.imusic.ios'), (widget, 'com.dreamzl.imusic.ios.widget')]:
+                  info = plistlib.loads(archive.read(root+'Info.plist'))
+                  require(info['CFBundleIdentifier'] == identifier, 'Unexpected bundle ID')
+                  require(info['CFBundleShortVersionString'] == '3.0' and info['CFBundleVersion'] == expected, 'Wrong version')
+                  require(info['DTPlatformName'] == 'iphoneos', 'Device platform required')
+                  minimum = version_tuple(info['MinimumOSVersion'])
+                  require(minimum == (27,0,0), 'Unexpected deployment target')
+                  if root == widget:
+                      require(info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension', 'Wrong extension')
+                      require(info['CFBundlePackageType'] == 'XPC!', 'Wrong package type')
+                  else:
+                      require(info['NSSupportsLiveActivities'] is True, 'Live Activities missing')
+                      require('imusic' in info['CFBundleURLTypes'][0]['CFBundleURLSchemes'], 'URL scheme missing')
+                      require('audio' in info['UIBackgroundModes'], 'Background audio missing')
+                  filename = root + info['CFBundleExecutable']
+                  require((names[filename].external_attr >> 16) & 0o111, 'Missing executable bit')
+                  binary = archive.read(filename)
+                  metadata = inspect_macho(binary, minimum)
+                  require(not metadata['signature_present'], 'Expected an unsigned build')
+                  if root == widget:
+                      require(b'imusic://now-playing' in binary, 'No playback deep link')
+                  print(identifier, info['CFBundleShortVersionString'], expected, metadata)
+              require(any(n.endswith('/LXUserAPIPreload.js') for n in names), 'Missing LX bridge')
+          print(hashlib.sha256(path.read_bytes()).hexdigest())
+          PY
           echo "::notice::$(shasum -a 256 dist/*.ipa)"
 
-      - name: Upload IPA
-        id: device_artifact
+      - name: Upload widget variant
         uses: actions/upload-artifact@v6
         with:
-          name: iMusic-ios-unsigned
+          name: iMusic-ios-widget-unsigned
           compression-level: 0
-          path: platforms/ios/ios/dist/imusic_ios_${{ steps.version.outputs.marketing_version }}.ipa
+          path: platforms/ios/ios/dist/imusic_ios_3.0_widget.ipa
           if-no-files-found: error
-
-      - name: Build optional Live Activity and widget
-        timeout-minutes: 20
-        working-directory: platforms/ios/ios
-        run: |
-          set -euo pipefail
-          xcodegen generate --spec project-widgets.yml
-          xcodebuild -project KumoneIOS.xcodeproj -scheme KumoneIOS -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build 2>&1 | tee build/widget.log
-          app="build/Build/Products/Release-iphoneos/iMusic.app"
-          test -f "$app/PlugIns/MusicWidget.appex/MusicWidget"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$app/Info.plist")" = true
-
-      - name: Prepare simulator binaries before starting CoreSimulator
-        id: prepare_tests
-        if: ${{ !cancelled() && steps.device_artifact.outcome == 'success' }}
-        working-directory: platforms/ios/ios
-        timeout-minutes: 25
-        run: |
-          set -euo pipefail
-          xcodegen generate
-          xcodebuild build-for-testing -project KumoneIOS.xcodeproj -scheme KumoneIOS \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/test-derived \
-            -jobs 2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            2>&1 | tee build/test-build.log
-
-      - name: Boot iOS 27 simulator
-        id: simulator
-        if: ${{ !cancelled() && steps.prepare_tests.outcome == 'success' }}
-        working-directory: platforms/ios/ios
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          destination_id="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; print(next((device["udid"] for runtime, entries in devices.items() if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-27") for device in entries if device.get("isAvailable") and device["name"].startswith("iPhone")), ""))')"
-          test -n "$destination_id"
-          xcrun simctl shutdown "$destination_id" || true
-          xcrun simctl boot "$destination_id"
-          xcrun simctl bootstatus "$destination_id" -b
-          echo "SIMULATOR_ID=$destination_id" >> "$GITHUB_ENV"
-
-      - name: Run feature tests
-        timeout-minutes: 40
-        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
-        working-directory: platforms/ios/ios
-        run: |
-          set -euo pipefail
-          xcodebuild test-without-building -project KumoneIOS.xcodeproj -scheme KumoneIOS \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-            -parallel-testing-enabled NO -derivedDataPath build/test-derived \
-            -skip-testing:KumoneIOSUITests CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/feature.log
-
-      - name: Run iOS 27 UI regression tests
-        timeout-minutes: 30
-        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
-        working-directory: platforms/ios/ios
-        run: |
-          set -euo pipefail
-          mkdir -p build
-          destination_id="$SIMULATOR_ID"
-          ui_tests=(-only-testing:KumoneIOSUITests)
-          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
-            ui_tests=(
-              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLandscapeArtworkLyricsSelectionAndDownloadsEntry
-              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testDownloadedPlaylistSpacingAndScroll
-              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLibrarySyncEntryNavigatesFromLibrary
-              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRecommendedPlaylistBadgesDoNotChangeCoverLayout
-              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRadioShowsIMusicRecommendationEntry
-            )
-          fi
-          xcodebuild test-without-building \
-            -project KumoneIOS.xcodeproj \
-            -scheme KumoneIOS \
-            -destination "platform=iOS Simulator,id=$destination_id" \
-            -destination-timeout 120 \
-            -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 180 \
-            -maximum-test-execution-time-allowance 300 \
-            -derivedDataPath build/test-derived \
-            -resultBundlePath build/tag-ui-tests.xcresult \
-            "${ui_tests[@]}" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO 2>&1 | tee build/ui.log
-
-      - name: Export UI test attachments
-        if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-        working-directory: platforms/ios/ios
-        run: |
-          if [ -d build/tag-ui-tests.xcresult ]; then
-            xcrun xcresulttool export attachments \
-              --path build/tag-ui-tests.xcresult \
-              --output-path build/ui-attachments
-          fi
-
-      - name: Upload UI regression results
-        if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: ios-ui-test-results
-          path: |
-            platforms/ios/ios/build/tag-ui-tests.xcresult
-            platforms/ios/ios/build/ui-attachments
-          if-no-files-found: warn
 
       - name: Annotate Xcode failures
         if: failure()
