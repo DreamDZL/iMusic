@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 120
     permissions:
       contents: read
 
@@ -164,6 +164,98 @@ jobs:
 
       - name: Record public artifact checksum
         run: echo "::notice::${{ steps.widget.outputs.artifact-digest }}"
+
+      - name: Prepare simulator binaries before starting CoreSimulator
+        id: prepare_tests
+        if: ${{ !cancelled() && steps.widget.outcome == 'success' }}
+        working-directory: platforms/ios/ios
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild build-for-testing -project KumoneIOS.xcodeproj -scheme KumoneIOS \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/test-derived \
+            -jobs 2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee build/test-build.log
+
+      - name: Boot iOS 27 simulator
+        id: simulator
+        if: ${{ !cancelled() && steps.prepare_tests.outcome == 'success' }}
+        working-directory: platforms/ios/ios
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          destination_id="$(xcrun simctl create iMusicQA 'iPhone 17' com.apple.CoreSimulator.SimRuntime.iOS-27-1)"
+          test -n "$destination_id"
+          xcrun simctl bootstatus "$destination_id" -b
+          echo "SIMULATOR_ID=$destination_id" >> "$GITHUB_ENV"
+
+      - name: Run feature tests
+        timeout-minutes: 24
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
+        working-directory: platforms/ios/ios
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building -project KumoneIOS.xcodeproj -scheme KumoneIOS \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -parallel-testing-enabled NO -derivedDataPath build/test-derived \
+            -resultBundlePath build/feature.xcresult -destination-timeout 120 \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
+            -skip-testing:KumoneIOSUITests CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/feature.log
+
+      - name: Run iOS 27 UI regression tests
+        timeout-minutes: 24
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
+        working-directory: platforms/ios/ios
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          destination_id="$SIMULATOR_ID"
+          ui_tests=(-only-testing:KumoneIOSUITests)
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            ui_tests=(
+              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLandscapeArtworkLyricsSelectionAndDownloadsEntry
+              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testDownloadedPlaylistSpacingAndScroll
+              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLibrarySyncEntryNavigatesFromLibrary
+              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRecommendedPlaylistBadgesDoNotChangeCoverLayout
+              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRadioShowsIMusicRecommendationEntry
+            )
+          fi
+          xcodebuild test-without-building \
+            -project KumoneIOS.xcodeproj \
+            -scheme KumoneIOS \
+            -destination "platform=iOS Simulator,id=$destination_id" \
+            -destination-timeout 120 \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 180 \
+            -maximum-test-execution-time-allowance 300 \
+            -derivedDataPath build/test-derived \
+            -resultBundlePath build/tag-ui-tests.xcresult \
+            "${ui_tests[@]}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO 2>&1 | tee build/ui.log
+
+      - name: Export UI test attachments
+        if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        working-directory: platforms/ios/ios
+        run: |
+          if [ -d build/tag-ui-tests.xcresult ]; then
+            xcrun xcresulttool export attachments \
+              --path build/tag-ui-tests.xcresult \
+              --output-path build/ui-attachments
+          fi
+
+      - name: Upload UI regression results
+        if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: ios-ui-test-results
+          path: |
+            platforms/ios/ios/build/feature.xcresult
+            platforms/ios/ios/build/tag-ui-tests.xcresult
+            platforms/ios/ios/build/ui-attachments
+          if-no-files-found: warn
 
       - name: Annotate Xcode failures
         if: failure()
