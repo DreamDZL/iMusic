@@ -26,7 +26,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Generate Xcode project
+      - name: Install XcodeGen and select Xcode
         working-directory: platforms/ios/ios
         run: |
           set -euo pipefail
@@ -126,6 +126,22 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO 2>&1 | tee build/ui.log
 
+      - name: Record simulator test counts before exporting attachments
+        if: always()
+        timeout-minutes: 2
+        working-directory: platforms/ios/ios
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          for group in ('feature', 'ui'):
+              log = Path(f'build/{group}.log')
+              if log.exists():
+                  body = log.read_text(errors='replace')
+                  summaries = re.findall(r'Executed [0-9]+ tests?, with [0-9]+ failures?|Test run with [0-9]+ tests? in [0-9]+ suites? (?:passed|failed)', body)
+                  print(f'::notice::{group}: ' + ', '.join(summaries[-2:]))
+          PY
+
       - name: Export UI test attachments
         timeout-minutes: 2
         if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
@@ -137,11 +153,13 @@ jobs:
               --output-path build/ui-attachments
           fi
 
-      - name: Upload UI regression results
+      - name: Upload feature and UI regression results
+        timeout-minutes: 5
         if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         uses: actions/upload-artifact@v6
         with:
           name: ios-ui-test-results
+          compression-level: 1
           path: |
             platforms/ios/ios/build/feature.xcresult
             platforms/ios/ios/build/tag-ui-tests.xcresult
