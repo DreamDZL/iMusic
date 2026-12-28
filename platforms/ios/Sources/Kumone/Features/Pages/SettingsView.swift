@@ -4,6 +4,9 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: SettingsManager
 #if os(iOS)
     @StateObject private var lxStore = LXSourceStore.shared
+    @AppStorage("imusic.pureAudio") private var pureAudio = false
+    @AppStorage("imusic.disablePrefetch") private var disablePrefetch = false
+    @AppStorage("imusic.zoom") private var systemZoom = false
     @StateObject private var updateLog = IOSUpdateLogStore.shared
     @State private var isExportingBackup = false
     @State private var preparingBackup = false
@@ -42,7 +45,13 @@ struct SettingsView: View {
 #if os(iOS)
                 .pickerStyle(.menu)
 #endif
-                Text("音质显示为音源明确返回的实际档位；若第三方音源未提供音质信息，会显示当前请求档位。")
+                #if os(iOS)
+                Toggle("纯净播放", isOn: $pureAudio)
+                Text("下次加载歌曲时旁路均衡器和频谱处理。系统输出格式仍由设备决定。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("节省流量，关闭下一首预解析", isOn: $disablePrefetch)
+                #endif
+                Text("播放页的音质选择仅影响当前歌曲。播放文件的实际格式以媒体检测为准。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -115,6 +124,9 @@ struct SettingsView: View {
 #endif
 
             SettingsDisclosureSection("主题模式", isExpanded: sectionBinding("appearance")) {
+                #if os(iOS)
+                Toggle("系统缩放转场", isOn: $systemZoom)
+                #endif
                 AppearancePicker(selection: $settings.appearance)
                 Text("Liquid Glass 的透明度与着色由 iPhone 的系统显示设置控制；iMusic 使用原生玻璃组件并跟随系统偏好。")
                     .font(.caption)

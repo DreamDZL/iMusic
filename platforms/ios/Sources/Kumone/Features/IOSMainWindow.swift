@@ -1,6 +1,35 @@
 import SwiftUI
 
 #if os(iOS)
+private struct PlayerTransitionSpace: EnvironmentKey {
+    static let defaultValue: Namespace.ID? = nil
+}
+private extension EnvironmentValues {
+    var playerTransitionSpace: Namespace.ID? {
+        get { self[PlayerTransitionSpace.self] }
+        set { self[PlayerTransitionSpace.self] = newValue }
+    }
+}
+
+enum MusicLink: Equatable {
+    case player, radio, library, playlist(UUID)
+
+    init?(_ url: URL) {
+        guard ["imusic", "moumusic"].contains(url.scheme?.lowercased() ?? ""),
+              url.user == nil, url.password == nil, url.port == nil else { return nil }
+        let parts = url.path.split(separator: "/")
+        switch url.host?.lowercased() ?? "" {
+        case "playlist":
+            guard parts.count == 1, let id = UUID(uuidString: String(parts[0])) else { return nil }
+            self = .playlist(id)
+        case "radio": self = .radio
+        case "library": self = .library
+        case "now-playing", "nowplaying", "player", "": self = .player
+        default: return nil
+        }
+    }
+}
+
 public struct IOSMainWindow: View {
     @StateObject private var player = PlayerService.shared
     @StateObject private var account = AccountStore.shared
@@ -12,6 +41,10 @@ public struct IOSMainWindow: View {
     @StateObject private var updateLog = IOSUpdateLogStore.shared
     private let startup = IOSStartupCoordinator.shared
     @StateObject private var nowPlayingSource = NativeNowPlayingSource()
+    @Namespace private var transitionSpace
+    @AppStorage("imusic.zoom") private var useZoom = false
+    @State private var pendingLink: MusicLink?
+    @State private var started = false
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -79,6 +112,8 @@ public struct IOSMainWindow: View {
                 if IOSUITestMode.hasPlayerFixture {
                     player.installUITestFixture()
                 }
+                started = true
+                openPendingLink()
                 if IOSUITestMode.autoOpensPlayer {
                     try? await Task.sleep(for: .seconds(6))
                     player.showNowPlaying = true
@@ -95,6 +130,7 @@ public struct IOSMainWindow: View {
                 RenderingBudget.shared.setSceneActive(phase == .active)
                 player.setSceneActive(phase == .active)
                 guard phase == .active else { return }
+                openPendingLink()
                 guard !IOSUITestMode.isEnabled else { return }
                 Task { @MainActor in
                     await account.refreshForOpen()
@@ -122,8 +158,9 @@ public struct IOSMainWindow: View {
                 player.showNowPlaying = false
             }
             .onOpenURL { url in
-                guard ["imusic", "moumusic"].contains(url.scheme?.lowercased() ?? "") else { return }
-                player.showNowPlaying = true
+                guard let link = MusicLink(url) else { return }
+                pendingLink = link
+                openPendingLink()
             }
             .sheet(isPresented: $updater.showSheet) {
                 IOSUpdaterSheet()
@@ -141,7 +178,43 @@ public struct IOSMainWindow: View {
             .animation(.spring(duration: 0.3), value: toasts.current)
     }
 
-    private var presentationRoot: some View {
+    private func openPendingLink() {
+        guard started, scenePhase == .active, let pendingLink else { return }
+        self.pendingLink = nil
+        player.showNowPlaying = false
+        switch pendingLink {
+        case .player:
+            if player.hasCurrentTrack { player.showNowPlaying = true }
+            else { selectedTab = .library }
+        case .radio:
+            selectedTab = .radio
+            radioPath = NavigationPath()
+        case .library:
+            selectedTab = .library
+            libraryPath = NavigationPath()
+        case .playlist(let id):
+            selectedTab = .library
+            libraryPath = NavigationPath()
+            if LocalPlaylistStore.shared.playlist(id: id) != nil {
+                libraryPath.append(Destination.localPlaylist(id))
+            }
+        }
+    }
+
+    @ViewBuilder private var presentationRoot: some View {
+        if useZoom && !reduceMotion {
+            appContent
+                .environment(\.playerTransitionSpace, transitionSpace)
+                .fullScreenCover(isPresented: $player.showNowPlaying) {
+                    IOSNowPlayingPresentation(isPresented: $player.showNowPlaying) { NowPlayingView() }
+                        .navigationTransition(.zoom(sourceID: "now-playing", in: transitionSpace))
+                }
+        } else {
+            interactiveRoot
+        }
+    }
+
+    private var interactiveRoot: some View {
         appContent
             .background {
                 NativeNowPlayingCover(
@@ -406,6 +479,7 @@ struct IOSMiniPlayerBar: View {
     }
 
     @EnvironmentObject private var player: PlayerService
+    @Environment(\.playerTransitionSpace) private var transitionSpace
     @State private var swipeTrackKey: String?
     let presentation: Presentation
     let transitionSource: NativeNowPlayingSource?
@@ -416,8 +490,14 @@ struct IOSMiniPlayerBar: View {
     }
 
     var body: some View {
-        playerBarSurface
-            .simultaneousGesture(playerGesture)
+        Group {
+            if let transitionSpace {
+                playerBarSurface.matchedTransitionSource(id: "now-playing", in: transitionSpace)
+            } else {
+                playerBarSurface
+            }
+        }
+        .simultaneousGesture(playerGesture)
     }
 
     @ViewBuilder
@@ -472,8 +552,6 @@ struct IOSMiniPlayerBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
-            .disabled(player.isFMMode)
-            .opacity(player.isFMMode ? 0.35 : 1)
             .accessibilityLabel("下一首")
         }
         .padding(.leading, presentation.isInline ? 8 : 10)
@@ -559,7 +637,7 @@ struct IOSMiniPlayerBar: View {
                     translation: value.translation,
                     predictedTranslation: value.predictedEndTranslation
                 ) {
-                    guard !player.isFMMode else { return }
+                    guard !player.isFMMode || direction < 0 else { return }
                     if direction < 0 { player.next() } else { player.previous() }
                     return
                 }

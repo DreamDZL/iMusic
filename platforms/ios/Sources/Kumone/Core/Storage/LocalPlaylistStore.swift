@@ -321,6 +321,23 @@ final class LocalPlaylistStore: ObservableObject {
     @Published private(set) var listeningHistory: [String]
     @Published private var completed = Set<String>()
     @Published private var skippedKeys: [String] = []
+    @Published private(set) var lastSuppressed: Track?
+    @Published private(set) var pins: [UUID] = []
+    @Published private(set) var listens = ListenLedger()
+
+    func restoreFeedback(_ track: Track) {
+        clearSkip(track)
+        lastSuppressed = nil
+    }
+
+    func setPins(_ values: [UUID]) {
+        pins = values.filter { id in playlists.contains { $0.id == id } }
+        defaults.set(pins.map(\.uuidString), forKey: "imusic.pinnedLists.v1")
+    }
+
+    func togglePin(_ id: UUID) {
+        setPins(pins.contains(id) ? pins.filter { $0 != id } : pins + [id])
+    }
     var skipped: Set<String> { Set(skippedKeys) }
 
     private func saveFeedback() {
@@ -339,6 +356,7 @@ final class LocalPlaylistStore: ObservableObject {
         if finished {
             completed.insert(key)
         } else {
+            lastSuppressed = track
             completed.remove(key)
             skippedKeys.insert(key, at: 0)
             if skippedKeys.count > 100 { skippedKeys.removeLast() }
@@ -347,12 +365,17 @@ final class LocalPlaylistStore: ObservableObject {
     }
 
     private func clearSkip(_ track: Track) {
+        if lastSuppressed?.playbackKey == track.playbackKey { lastSuppressed = nil }
         guard let index = skippedKeys.firstIndex(of: track.playbackKey) else { return }
         skippedKeys.remove(at: index)
         saveFeedback()
     }
 
     func recordQualifiedListen(_ track: Track) {
+        listens.record(track, on: Date())
+        if let data = try? JSONEncoder().encode(listens) {
+            defaults.set(data, forKey: "imusic.listens.v1")
+        }
         clearSkip(track)
         listeningHistory.insert(track.playbackKey, at: 0)
         listeningHistory = Array(listeningHistory.prefix(100))
@@ -367,6 +390,9 @@ final class LocalPlaylistStore: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         #if os(iOS)
+        pins = (defaults.stringArray(forKey: "imusic.pinnedLists.v1") ?? []).compactMap(UUID.init(uuidString:))
+        if let data = defaults.data(forKey: "imusic.listens.v1"),
+           let saved = try? JSONDecoder().decode(ListenLedger.self, from: data) { listens = saved }
         listeningHistory = Array((defaults.stringArray(forKey: listeningHistoryKey) ?? []).prefix(100))
         completed = Set((defaults.stringArray(forKey: "imusic.radio.completed.v1") ?? []).prefix(100))
         skippedKeys = Array((defaults.stringArray(forKey: "imusic.radio.skipped.v1") ?? []).prefix(100))

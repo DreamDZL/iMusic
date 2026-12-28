@@ -435,7 +435,7 @@ struct NativeNowPlayingCover<Content: View>: UIViewControllerRepresentable {
             view.clipsToBounds = true
             view.layer.cornerCurve = .continuous
             view.layer.cornerRadius = reduced ? 0
-                : initialCornerRadius + (40 - initialCornerRadius) * min(1, pose.progress * 4)
+                : initialCornerRadius + (PlayerCorners.surface - initialCornerRadius) * min(1, pose.progress * 4)
             let fade = min(1, pose.progress * (artworkFlight == nil ? 0.2 : 1.55))
             view.alpha = reduced ? 1 : initialPullAlpha * (1 - fade)
             artworkFlight?.follow(progress: pose.progress)
@@ -843,7 +843,7 @@ private final class NativeNowPlayingAnimator: NSObject, UIViewControllerAnimated
             // complete player controls down to thumbnail size looks unlike the
             // system transition; fading them in avoids exposing that squeeze.
             player.alpha = 0
-            player.layer.cornerRadius = reduceMotion ? 0 : 18
+            player.layer.cornerRadius = reduceMotion ? 0 : PlayerCorners.surface
         }
         let spring = reduceMotion
             ? UIViewPropertyAnimator(duration: transitionDuration(using: context), curve: .easeOut)
@@ -853,7 +853,7 @@ private final class NativeNowPlayingAnimator: NSObject, UIViewControllerAnimated
             )
         spring.addAnimations {
             player.transform = self.opening ? .identity : collapsed
-            player.layer.cornerRadius = self.opening || reduceMotion ? 0 : 18
+            player.layer.cornerRadius = self.opening || reduceMotion ? 0 : PlayerCorners.surface
             artwork?.land(at: liveTarget, in: window)
         }
         if opening {

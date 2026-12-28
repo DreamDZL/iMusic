@@ -1,4 +1,11 @@
 import SwiftUI
+
+enum PlayerCorners {
+    static let surface: CGFloat = 24
+    static func artwork(_ size: CGFloat) -> CGFloat {
+        min(16, max(Theme.Radius.small, size * 0.045))
+    }
+}
 #if os(iOS)
 import AVFoundation
 import MediaPlayer
@@ -1447,7 +1454,7 @@ struct NowPlayingView: View {
         identifier: String = "nowPlayingArtworkImage",
         anchorsCollapse: Bool = false
     ) -> some View {
-        let cornerRadius = min(14, max(6, size * 0.045))
+        let cornerRadius = PlayerCorners.artwork(size)
         // A flexible square canvas with the image as an overlay: the fill
         // image is cropped to the canvas, so non-square covers never spill
         // past the rounded clip while the frame animates.
@@ -1607,6 +1614,9 @@ struct NowPlayingView: View {
                     }
 
                     #if os(iOS)
+                    if player.canReturn {
+                        Button("回到原队列", systemImage: "arrow.uturn.backward", action: player.returnToQueue)
+                    }
                     TrackDownloadAction(track: track)
                     #endif
 
@@ -2226,6 +2236,25 @@ private struct QualityPickerPanel: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                #if os(iOS)
+                Menu {
+                    Button("自动选择") { player.chooseScript(nil); dismiss() }
+                    ForEach(sources.playbackSources) { source in
+                        Button {
+                            player.chooseScript(source.id)
+                            dismiss()
+                        } label: {
+                            if player.selectedScript == source.id { Label(source.name, systemImage: "checkmark") }
+                            else { Text(source.name) }
+                        }
+                    }
+                } label: {
+                    Label(player.audioSource.isEmpty ? "选择本曲音源" : player.audioSource, systemImage: "arrow.triangle.swap")
+                        .lineLimit(1)
+                }
+                Text([player.mediaFormat ?? "媒体格式未验证", player.outputName].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                #endif
 
                 if usesOfflineFile {
                     Text("正在播放已下载的文件，音质由本地文件决定。")
@@ -2282,7 +2311,7 @@ private struct QualityPickerPanel: View {
                 }
             }
         }
-        .frame(height: min(CGFloat(options.count) * 46, max(50, maxHeight - 180)))
+        .frame(height: min(CGFloat(options.count) * 46, max(50, maxHeight - 260)))
 
         if probed == nil {
             ProgressView("正在检查音源支持的音质")
@@ -3989,7 +4018,7 @@ struct NowPlayingScrubber: View {
             return AudioQuality(lxType: served)?.badgeName ?? served.uppercased()
         }
         if let requested = player.requestedQuality, player.currentTrack != nil, !player.isResolvingSource {
-            return AudioQuality(lxType: requested)?.badgeName ?? requested.uppercased()
+            return "请求 " + (AudioQuality(lxType: requested)?.badgeName ?? requested.uppercased())
         }
         return qualityDisplayName
     }

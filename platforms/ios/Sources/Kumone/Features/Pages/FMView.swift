@@ -14,6 +14,13 @@ struct FMView: View {
     #if os(iOS)
     @State private var recommendationRequest = UUID()
     @State private var previewSeeds: [Track] = []
+    @State private var channel = RoamChannel.personal
+    @State private var seen: Set<String> = []
+    @State private var page = 0
+    @State private var showCovers = false
+    @State private var previewChannel = RoamChannel.personal
+    @State private var notice: String?
+    @ObservedObject private var downloads = DownloadManager.shared
     #endif
     /// Measured page width for the station card.
     @State private var pageWidth: CGFloat = 390
@@ -23,8 +30,26 @@ struct FMView: View {
         // previous centred ZStack let the artwork slide under the title.
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
+                #if os(iOS)
+                HStack {
+                    Picker("频道", selection: $channel) {
+                        ForEach(RoamChannel.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    Spacer()
+                    if player.canReturn {
+                        Button("回到原队列", systemImage: "arrow.uturn.backward", action: player.returnToQueue)
+                    }
+                }
+                .padding(.horizontal, Theme.Layout.contentInset)
+                #endif
                 stationCard
                 #if os(iOS)
+                if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal) }
+                if let last = localLibrary.lastSuppressed {
+                    Button("撤销减少推荐 · " + last.name) { localLibrary.restoreFeedback(last); Task { await loadRecommendations() } }
+                        .lineLimit(1).padding(.horizontal)
+                }
                 recommendationSection
                 #else
                 if account.hasAuthCookie {
@@ -42,7 +67,16 @@ struct FMView: View {
         }
         .navigationTitle("电台")
         #if os(iOS)
-        .task(id: localLibrary.radioSeeds) { await loadRecommendations() }
+        .task(id: channel) { await loadRecommendations() }
+        .onChange(of: downloads.records.count) { _, _ in
+            if channel == .offline { Task { await loadRecommendations() } }
+        }
+        .sheet(isPresented: $showCovers) {
+            RoamingCovers(tracks: recommendations) { item in
+                start(item)
+                showCovers = false
+            }
+        }
         .refreshable { await loadRecommendations() }
         #else
         .task(id: account.hasAuthCookie) {
@@ -76,8 +110,8 @@ struct FMView: View {
             Text("iMusic 电台")
                 .font(.title3)
             #if os(iOS)
-            Text("根据 iMusic 收藏和听歌记录推荐")
-                .font(.title3)
+            Text(player.isFMMode ? player.audioSource : (player.hasCurrentTrack ? "开启漫游后，可以随时回到当前队列" : "根据收藏和收听记录推荐"))
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 8)
             #else
@@ -115,12 +149,10 @@ struct FMView: View {
                     } else {
                         Button {
                             #if os(iOS)
-                            if !recommendations.isEmpty, previewSeeds == localLibrary.radioSeeds {
-                                player.playRadio(tracks: recommendations)
-                                return
-                            }
-                            #endif
+                            if let first = recommendations.first { start(first) }
+                            #else
                             player.startFM()
+                            #endif
                         } label: {
                             Group {
                                 #if os(iOS)
@@ -141,7 +173,7 @@ struct FMView: View {
                         .buttonStyle(.pressable)
                         .accessibilityLabel("开始播放电台")
                         #if os(iOS)
-                        .disabled(player.isStartingFM)
+                        .disabled(player.isStartingFM || recommendations.isEmpty || isLoadingRecommendations)
                         #endif
                     }
                 }
@@ -237,9 +269,11 @@ struct FMView: View {
             HStack(alignment: .firstTextBaseline) {
                 SectionHeader(title: "为你推荐")
                 #if os(iOS)
-                if recommendations.count > 6 && !isLoadingRecommendations {
+                if !recommendations.isEmpty, !isLoadingRecommendations {
+                    Button { showCovers = true } label: { Image(systemName: "rectangle.stack") }
+                        .accessibilityLabel("浏览唱片封面")
                     Button("换一批") {
-                        recommendations = Array(recommendations.dropFirst(6)) + Array(recommendations.prefix(6))
+                        Task { await loadRecommendations(more: true) }
                     }
                     .tint(Theme.accent)
                 }
@@ -295,7 +329,7 @@ struct FMView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if recommendations.isEmpty {
             #if os(iOS)
-            Text("在 iMusic 收藏或播放歌曲后，电台会推荐相似音乐。")
+            Text(channel == .offline ? "还没有可离线播放的歌曲" : "收藏或播放一些音乐后，再来这里漫游。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             #else
@@ -308,7 +342,7 @@ struct FMView: View {
                 ForEach(visible, id: \.playbackKey) { item in
                     Button {
                         #if os(iOS)
-                        player.playRadio(tracks: recommendations, startingAt: item)
+                        start(item)
                         #else
                         player.play(tracks: recommendations, source: .none, startAt: item)
                         #endif
@@ -348,25 +382,57 @@ struct FMView: View {
         }
     }
 
-    @MainActor
-    private func loadRecommendations() async {
+    #if os(iOS)
+    private func start(_ track: Track) {
+        player.playRadio(tracks: recommendations, startingAt: track, channel: previewChannel, seeds: previewSeeds)
+    }
+    #endif
+
+    private func loadRecommendations(more: Bool = false) async {
         #if os(iOS)
-        let seeds = localLibrary.radioSeeds
+        guard !more || !isLoadingRecommendations else { return }
+        let selected = channel
+        let seeds = selected == .similar ? player.currentTrack.map { [$0] } ?? [] : localLibrary.radioSeeds
         let request = UUID()
         recommendationRequest = request
-        recommendations = []
+        if !more {
+            recommendations = []
+            page = 0
+            seen = []
+        } else {
+            seen.formUnion(recommendations.prefix(6).map(\.playbackKey))
+        }
+        isLoadingRecommendations = false
+        notice = nil
         recommendationError = nil
-        isLoadingRecommendations = !seeds.isEmpty
-        guard !seeds.isEmpty else { return }
+        if more && recommendations.count > 6 {
+            recommendations.removeFirst(6)
+            return
+        }
+        if selected == .similar && seeds.isEmpty {
+            recommendationError = "先播放一首歌，再从它出发。"
+            return
+        }
+        isLoadingRecommendations = true
         defer { if request == recommendationRequest { isLoadingRecommendations = false } }
         do {
-            let tracks = try await LocalRadioRecommendations.radio(seeds: seeds)
-            guard !Task.isCancelled, request == recommendationRequest, seeds == localLibrary.radioSeeds else { return }
+            let offset = more ? page + 12 : 0
+            let tracks = try await LocalRadioRecommendations.radio(seeds: seeds, offset: offset,
+                                                                    channel: selected, excluding: seen)
+            guard !Task.isCancelled, request == recommendationRequest, selected == channel else { return }
+            if tracks.isEmpty && more { notice = "本轮已经浏览完，下拉可以重新开始。"; return }
+            page = offset
             previewSeeds = seeds
+            previewChannel = selected
             recommendations = tracks
+            let known = Set(LocalRadioRecommendations.familiarTracks(localLibrary).map(\.playbackKey))
+            if selected == .personal && !tracks.isEmpty && tracks.allSatisfy({ known.contains($0.playbackKey) }) {
+                notice = "正在从资料库推荐熟悉的歌曲。"
+            }
         } catch {
-            guard !Task.isCancelled, request == recommendationRequest, seeds == localLibrary.radioSeeds else { return }
-            recommendationError = error.localizedDescription
+            guard !Task.isCancelled, request == recommendationRequest else { return }
+            if more { notice = "暂时没有新歌，下拉重试。" }
+            else { recommendationError = error.localizedDescription }
         }
         #else
         guard account.hasAuthCookie else { return }

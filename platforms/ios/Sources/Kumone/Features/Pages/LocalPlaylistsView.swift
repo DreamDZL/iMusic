@@ -39,9 +39,32 @@ struct LocalPlaylistsView: View {
                     }
                     .accessibilityIdentifier("librarySyncEntry")
                     .listRowInsets(libraryCategoryInsets)
+                    #if os(iOS)
+                    NavigationLink { ListeningLibrary() } label: {
+                        libraryRow("听歌足迹", icon: "chart.bar.xaxis")
+                    }
+                    .listRowInsets(libraryCategoryInsets)
+                    #endif
                 }
                 .listSectionSeparator(.hidden, edges: .top)
             }
+            #if os(iOS)
+            if !isSelectingPlaylists && !store.pins.isEmpty {
+                Section {
+                    ForEach(store.pins.compactMap { store.playlist(id: $0) }) { playlist in
+                        NavigationLink(value: Destination.localPlaylist(playlist.id)) { playlistListRow(playlist) }
+                            .contextMenu { Button("取消置顶") { store.togglePin(playlist.id) } }
+                    }
+                    .onMove { from, to in
+                        var next = store.pins.filter { store.playlist(id: $0) != nil }
+                        next.move(fromOffsets: from, toOffset: to)
+                        store.setPins(next)
+                    }
+                } header: {
+                    HStack { Text("已置顶"); Spacer(); EditButton() }
+                }
+            }
+            #endif
 
             Section {
                 if store.playlists.isEmpty {
@@ -75,6 +98,9 @@ struct LocalPlaylistsView: View {
                             playlistListRow(playlist)
                         }
                         .contextMenu {
+                            #if os(iOS)
+                            Button(store.pins.contains(playlist.id) ? "取消置顶" : "置顶") { store.togglePin(playlist.id) }
+                            #endif
                             ShareLink(item: store.exportText(playlist)) {
                                 Label("导出歌单", systemImage: "square.and.arrow.up")
                             }
