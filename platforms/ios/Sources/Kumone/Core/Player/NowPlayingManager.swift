@@ -42,12 +42,22 @@ final class NowPlayingManager {
 
         center.playCommand.addTarget { [weak player] _ in
             guard let player, player.hasCurrentTrack else { return .noActionableNowPlayingItem }
+            #if os(iOS)
+            if player.waitingForNetwork {
+                player.retryCurrentTrack()
+                return .success
+            }
+            #endif
             if !player.isPlaying { player.togglePlayPause() }
             return .success
         }
         center.pauseCommand.addTarget { [weak player] _ in
             guard let player, player.hasCurrentTrack else { return .noActionableNowPlayingItem }
+            #if os(iOS)
+            if player.isPlaying || player.waitingForNetwork { player.pause() }
+            #else
             if player.isPlaying { player.togglePlayPause() }
+            #endif
             return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak player] _ in

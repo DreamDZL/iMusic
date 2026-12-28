@@ -30,6 +30,20 @@ enum MusicLink: Equatable {
     }
 }
 
+/// Keep a cold-start shortcut until the player has restored its saved queue.
+@MainActor public enum MusicShortcut {
+    static let notification = Notification.Name("imusic.openShortcut")
+    static var pending: MusicLink?
+
+    public static func openPlayer() { send(.player) }
+    public static func openRadio() { send(.radio) }
+
+    private static func send(_ link: MusicLink) {
+        pending = link
+        NotificationCenter.default.post(name: notification, object: nil)
+    }
+}
+
 public struct IOSMainWindow: View {
     @StateObject private var player = PlayerService.shared
     @StateObject private var account = AccountStore.shared
@@ -43,6 +57,8 @@ public struct IOSMainWindow: View {
     @StateObject private var nowPlayingSource = NativeNowPlayingSource()
     @Namespace private var transitionSpace
     @AppStorage("imusic.zoom") private var useZoom = false
+    @AppStorage("imusic.returnToPlayer") private var returnToPlayer = false
+    @State private var cameFromBackground = false
     @State private var pendingLink: MusicLink?
     @State private var started = false
     @Environment(\.colorScheme) private var systemColorScheme
@@ -129,7 +145,12 @@ public struct IOSMainWindow: View {
             .onChange(of: scenePhase) { phase in
                 RenderingBudget.shared.setSceneActive(phase == .active)
                 player.setSceneActive(phase == .active)
+                if phase == .background { cameFromBackground = true }
                 guard phase == .active else { return }
+                if cameFromBackground, returnToPlayer, player.isPlaying, pendingLink == nil {
+                    pendingLink = .player
+                }
+                cameFromBackground = false
                 openPendingLink()
                 guard !IOSUITestMode.isEnabled else { return }
                 Task { @MainActor in
@@ -157,6 +178,9 @@ public struct IOSMainWindow: View {
                 appendToSelectedTab(request.destination)
                 player.showNowPlaying = false
             }
+            .onReceive(NotificationCenter.default.publisher(for: MusicShortcut.notification)) { _ in
+                openPendingLink()
+            }
             .onOpenURL { url in
                 guard let link = MusicLink(url) else { return }
                 pendingLink = link
@@ -179,9 +203,10 @@ public struct IOSMainWindow: View {
     }
 
     private func openPendingLink() {
-        guard started, scenePhase == .active, let pendingLink else { return }
+        guard started, scenePhase == .active, let pendingLink = MusicShortcut.pending ?? pendingLink else { return }
+        MusicShortcut.pending = nil
         self.pendingLink = nil
-        player.showNowPlaying = false
+        if pendingLink != .player { player.showNowPlaying = false }
         switch pendingLink {
         case .player:
             if player.hasCurrentTrack { player.showNowPlaying = true }
@@ -534,7 +559,7 @@ struct IOSMiniPlayerBar: View {
             // Like the system mini player: play/pause and next only. Previous
             // is a horizontal swipe here and a button in the full player.
             Button(action: player.togglePlayPause) {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: player.canPause ? "pause.fill" : "play.fill")
                     .font(.system(size: presentation.isInline ? 16 : 19, weight: .semibold))
                     .foregroundStyle(.primary)
                     .contentTransition(.symbolEffect(.replace))
@@ -542,7 +567,7 @@ struct IOSMiniPlayerBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
-            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+            .accessibilityLabel(player.canPause ? "暂停" : "播放")
 
             Button(action: player.next) {
                 Image(systemName: "forward.fill")

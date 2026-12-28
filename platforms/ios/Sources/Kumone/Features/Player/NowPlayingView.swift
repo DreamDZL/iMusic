@@ -1850,7 +1850,7 @@ struct NowPlayingView: View {
         } label: {
             // Symbol replace swaps pause ⇄ play with a scale-and-fade, and it
             // also animates when playback state changes from elsewhere.
-            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+            Image(systemName: player.canPause ? "pause.fill" : "play.fill")
                 .font(.system(size: 44, weight: .regular))
                 .foregroundStyle(.white)
                 .contentTransition(.symbolEffect(.replace))
@@ -1860,7 +1860,7 @@ struct NowPlayingView: View {
         }
         .buttonStyle(PlayerTransportButtonStyle(highlightDiameter: 84))
         .sensoryFeedback(.impact(weight: .light), trigger: playPauseTrigger)
-        .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+        .accessibilityLabel(player.canPause ? "暂停" : "播放")
         .accessibilityIdentifier("nowPlayingPlayPause")
     }
 
@@ -2643,12 +2643,12 @@ private struct CompactTransportControls: View {
             .accessibilityLabel(player.isFMMode ? "不喜欢" : "上一首")
 
             Button(action: player.togglePlayPause) {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: player.canPause ? "pause.fill" : "play.fill")
                     .font(.system(size: 36, weight: .bold))
                     .contentTransition(.opacity)
                     .frame(maxWidth: .infinity, minHeight: 64)
             }
-            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+            .accessibilityLabel(player.canPause ? "暂停" : "播放")
 
             Button(action: player.next) {
                 Image(systemName: "forward.fill")
@@ -3676,12 +3676,12 @@ private struct MinimalTransportControls: View {
             .accessibilityLabel(player.isFMMode ? "不喜欢" : "上一首")
 
             Button(action: player.togglePlayPause) {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: player.canPause ? "pause.fill" : "play.fill")
                     .font(.system(size: 38, weight: .bold))
                     .contentTransition(.opacity)
                     .frame(maxWidth: .infinity, minHeight: 64)
             }
-            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+            .accessibilityLabel(player.canPause ? "暂停" : "播放")
 
             Button(action: player.next) {
                 Image(systemName: "forward.fill")

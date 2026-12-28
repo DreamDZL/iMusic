@@ -10,12 +10,49 @@ actor ImageCache {
     private let diskURL: URL
     private var inflight: [String: Task<PlatformImage?, Never>] = [:]
 
+    private var revision = 0
+    private var writesSincePruning = 0
+
     private init() {
         memory.countLimit = 300
         memory.totalCostLimit = 64 * 1024 * 1024
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         diskURL = caches.appendingPathComponent("im.missuo.Kumone/images", isDirectory: true)
         try? FileManager.default.createDirectory(at: diskURL, withIntermediateDirectories: true)
+    }
+
+    private func files() throws -> [(url: URL, size: Int, modified: Date)] {
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+        return try FileManager.default.contentsOfDirectory(at: diskURL, includingPropertiesForKeys: Array(keys))
+            .compactMap { url in
+                guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
+                return (url, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
+            }
+    }
+
+    func size() throws -> Int64 {
+        try files().reduce(0) { $0 + Int64($1.size) }
+    }
+
+    func clear() throws {
+        revision &+= 1
+        inflight.values.forEach { $0.cancel() }
+        inflight.removeAll()
+        memory.removeAllObjects()
+        for file in try files() { try FileManager.default.removeItem(at: file.url) }
+    }
+
+    private func prune() {
+        guard let entries = try? files() else { return }
+        var retained = 0
+        let oldest = Date.now.addingTimeInterval(-30 * 86_400)
+        for entry in entries.sorted(by: { $0.modified > $1.modified }) {
+            if entry.modified < oldest || retained + entry.size > 256 * 1024 * 1024 {
+                try? FileManager.default.removeItem(at: entry.url)
+            } else {
+                retained += entry.size
+            }
+        }
     }
 
     func image(for url: URL) async -> PlatformImage? {
@@ -26,6 +63,7 @@ actor ImageCache {
         if let existing = inflight[key] {
             return await existing.value
         }
+        let requestRevision = revision
         let task = Task<PlatformImage?, Never> { [diskURL] in
             let fileURL = diskURL.appendingPathComponent(key)
             if let data = try? Data(contentsOf: fileURL), let image = PlatformImage(data: data) {
@@ -33,12 +71,16 @@ actor ImageCache {
             }
             guard let (data, response) = try? await URLSession.shared.data(from: url),
                   (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+                  !Task.isCancelled, self.revision == requestRevision,
                   let image = PlatformImage(data: data) else { return nil }
             try? data.write(to: fileURL, options: .atomic)
+            if self.writesSincePruning == 0 { self.prune() }
+            self.writesSincePruning = (self.writesSincePruning + 1) % 32
             return image
         }
         inflight[key] = task
         let result = await task.value
+        guard requestRevision == revision else { return nil }
         inflight[key] = nil
         if let result {
             let width = result.size.width

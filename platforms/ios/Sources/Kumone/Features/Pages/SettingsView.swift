@@ -6,6 +6,7 @@ struct SettingsView: View {
     @StateObject private var lxStore = LXSourceStore.shared
     @AppStorage("imusic.pureAudio") private var pureAudio = false
     @AppStorage("imusic.disablePrefetch") private var disablePrefetch = false
+    @AppStorage("imusic.returnToPlayer") private var returnToPlayer = false
     @AppStorage("imusic.zoom") private var systemZoom = false
     @StateObject private var updateLog = IOSUpdateLogStore.shared
     @State private var isExportingBackup = false
@@ -126,6 +127,9 @@ struct SettingsView: View {
             SettingsDisclosureSection("主题模式", isExpanded: sectionBinding("appearance")) {
                 #if os(iOS)
                 Toggle("系统缩放转场", isOn: $systemZoom)
+                Toggle("播放中回到前台时展开播放器", isOn: $returnToPlayer)
+                Text("适用于灵动岛、锁屏及从桌面返回。快捷指令可直接打开正在播放或私人漫游。")
+                    .font(.caption).foregroundStyle(.secondary)
                 #endif
                 AppearancePicker(selection: $settings.appearance)
                 Text("Liquid Glass 的透明度与着色由 iPhone 的系统显示设置控制；iMusic 使用原生玻璃组件并跟随系统偏好。")
@@ -302,34 +306,22 @@ struct SettingsView: View {
         )
     }
 
-    private var cacheDirectory: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("im.missuo.Kumone/images", isDirectory: true)
-    }
-
     private func updateCacheSize() {
-        let directory = cacheDirectory
-        DispatchQueue.global(qos: .utility).async {
-            let files = (try? FileManager.default.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: [.fileSizeKey]
-            )) ?? []
-            let bytes = files.reduce(0) {
-                $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            }
-            let formatted = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-            DispatchQueue.main.async { cacheSize = formatted }
+        Task {
+            do {
+                let bytes = try await ImageCache.shared.size()
+                cacheSize = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+            } catch { cacheSize = "无法读取" }
         }
     }
 
     private func clearCache() {
-        let directory = cacheDirectory
-        DispatchQueue.global(qos: .utility).async {
-            try? FileManager.default.removeItem(at: directory)
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            DispatchQueue.main.async {
-                cacheSize = "0 字节"
-                ToastCenter.shared.show("缓存已清除")
-            }
+        Task {
+            do {
+                try await ImageCache.shared.clear()
+                ToastCenter.shared.show("图片缓存已清除")
+            } catch { ToastCenter.shared.show("部分缓存清理失败，请重试") }
+            updateCacheSize()
         }
     }
 }
