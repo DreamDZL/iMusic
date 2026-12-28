@@ -47,7 +47,7 @@ struct ListeningPlayback {
 }
 
 struct PersonalFMTrackHistory {
-    private var seen: Set<String> = []
+    private(set) var seen: Set<String> = []
 
     func contains(_ track: Track) -> Bool {
         seen.contains(track.normalizedForLXPlayback().playbackKey)

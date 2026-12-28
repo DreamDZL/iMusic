@@ -18,6 +18,8 @@ final class LXUserAPIService: ObservableObject {
         /// API scripts only return a URL, so their requested tier is not proof
         /// of the file's codec or bitrate.
         var qualityIsVerified: Bool = true
+        var route: AudioRoute?
+        var scriptName: String?
     }
 
     struct ResolvedLyrics {
@@ -52,6 +54,7 @@ final class LXUserAPIService: ObservableObject {
     private static let lyricsResolver = LXUserAPIService()
     private static let qualityResolver = LXUserAPIService()
     private static let downloadResolver = LXUserAPIService()
+    static let prefetchResolver = LXUserAPIService()
 
     private let session: URLSession
     /// Snapshot injection keeps end-to-end bridge tests independent of the
@@ -111,7 +114,7 @@ final class LXUserAPIService: ObservableObject {
     }
 
     static func sourceConfigurationDidChange() {
-        [shared, lyricsResolver, qualityResolver, downloadResolver]
+        [shared, lyricsResolver, qualityResolver, downloadResolver, prefetchResolver]
             .forEach { $0.invalidateSourceWork() }
     }
 
@@ -184,20 +187,23 @@ final class LXUserAPIService: ObservableObject {
         }
     }
 
-    func resolveMusicURL(for track: Track, quality: String) async throws -> ResolvedURL {
+    func resolveMusicURL(for track: Track, quality: String, excluded: Set<AudioRoute> = [],
+                         preferredScript: String? = nil) async throws -> ResolvedURL {
         try await acquireSourceOperation()
         defer { releaseSourceOperation() }
         try Task.checkCancellation()
-        return try await resolveMusicURLAcrossSources(for: track, quality: quality)
+        return try await resolveMusicURLAcrossSources(for: track, quality: quality,
+                                                      excluded: excluded, preferredScript: preferredScript)
     }
 
-    private func resolveMusicURLAcrossSources(for track: Track, quality: String) async throws -> ResolvedURL {
+    private func resolveMusicURLAcrossSources(for track: Track, quality: String,
+                                               excluded: Set<AudioRoute>, preferredScript: String?) async throws -> ResolvedURL {
         let primaryPlatform = self.primaryPlatform(for: track)
         let fallbackEnabled = platformFallbackEnabled()
         guard primaryPlatform != nil || fallbackEnabled else { throw LXCatalogError.unsupported }
         let snapshot = sourceSnapshot()
         let sourceRevision = snapshot.revision
-        let playbackSources = snapshot.sources
+        let playbackSources = snapshot.sources.filter { preferredScript == nil || $0.id == preferredScript }
         guard !playbackSources.isEmpty else { throw LXError.noSource }
 
         var missingPrimaryCapabilityCount = 0
@@ -238,8 +244,13 @@ final class LXUserAPIService: ObservableObject {
                 attemptedRoute = true
 
                 let supported = supportedQualityNames(for: requestTrack, platform: platform)
-                let requested = Self.lxQuality(for: quality,
-                                               supported: supported.isEmpty ? ["128k"] : supported)
+                let tiers = supported.isEmpty ? ["128k"] : supported
+                let best = Self.lxQuality(for: quality, supported: tiers)
+                let alternatives = [best] + Array(tiers.prefix(while: { $0 != best }).reversed())
+                guard let requested = alternatives.first(where: {
+                    !excluded.contains(AudioRoute(script: source.id, platform: platform, tier: $0))
+                }) else { continue }
+                let route = AudioRoute(script: source.id, platform: platform, tier: requested)
                 do {
                     let response = try await request(
                         source: platform,
@@ -266,7 +277,7 @@ final class LXUserAPIService: ObservableObject {
                     // The LX bridge echoes the requested `type`; it cannot
                     // confirm the provider's actual codec or bitrate.
                     return ResolvedURL(url: url, quality: requested,
-                                       qualityIsVerified: false)
+                                       qualityIsVerified: false, route: route, scriptName: source.name)
                 } catch {
                     if error is CancellationError { throw error }
                     try validateSourceConfiguration(sourceRevision, source: source)
@@ -380,7 +391,7 @@ final class LXUserAPIService: ObservableObject {
 
                 let detail = "已通过 \(platformName) 的 musicUrl 接口，请求档位：\(requestedQuality)（音源未提供实际音质信息）"
                 let result = SourceCheckResult(status: .available,
-                                               message: "音源可用",
+                                               message: "已取得地址，待播放验证",
                                                detail: detail)
                 statusMessage = "\(result.message)：\(detail)"
                 return result

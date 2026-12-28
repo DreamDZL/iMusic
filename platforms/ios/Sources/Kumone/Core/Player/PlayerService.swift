@@ -217,6 +217,7 @@ struct PersistedPlaybackState: Codable {
     var shuffle: Bool
     var recentContexts: [PlayContext]?
     var playNextQueue: [Track]? = nil
+    var resumeSeconds: Double? = nil
 }
 
 enum RightPanel {
@@ -374,7 +375,13 @@ final class PlayerService: ObservableObject {
 
     var hasCurrentTrack: Bool { currentTrack != nil }
 
-    var currentQuality: AudioQuality { SettingsManager.shared.audioQuality }
+    var currentQuality: AudioQuality {
+        #if os(iOS)
+        return attempts.quality ?? SettingsManager.shared.audioQuality
+        #else
+        return SettingsManager.shared.audioQuality
+        #endif
+    }
 
     #if os(iOS)
     var isPlayingLocalFile: Bool {
@@ -399,10 +406,170 @@ final class PlayerService: ObservableObject {
     func selectQuality(_ quality: AudioQuality) {
         guard let track = currentTrack else { return }
         let resumeAt = progress
+        #if os(iOS)
+        attempts = RouteAttempts(preferredScript: attempts.preferredScript, quality: quality)
+        routes.clear()
+        #else
         SettingsManager.shared.audioQuality = quality
+        #endif
         startPlaying(track, indexUnchanged: true, resumeAt: resumeAt)
     }
 
+    #if os(iOS)
+    private struct ReturnPoint {
+        let queue: [Track]
+        let ids: [String]
+        let shuffled: [Track]
+        let shuffledIDs: [String]
+        let upcoming: [Track]
+        let upcomingIDs: [String]
+        let index: Int
+        let track: Track
+        let position: TimeInterval
+        let shuffle: Bool
+        let mode: RepeatMode
+        let source: PlaySource
+        let attempts: RouteAttempts
+    }
+    @Published private var departure: ReturnPoint?
+    var canReturn: Bool { departure != nil }
+    private var visiting = false
+    private var radioChannel = RoamChannel.personal
+    private var radioAnchor: [Track] = []
+    private var attempts = RouteAttempts()
+    private var activeRoute: AudioRoute?
+    private var routeRevision = 0
+    private var watchdog: Task<Void, Never>?
+    private var itemFailureObserver: NSObjectProtocol?
+    private var recordedStart: UUID?
+    private var waitingForNetwork = false
+    private let routes = PlaybackRoutes()
+    @Published private(set) var mediaFormat: String?
+    @Published private(set) var audioSource = ""
+    @Published private(set) var outputName = ""
+    var selectedScript: String? { attempts.preferredScript }
+
+    private func rememberDeparture() {
+        guard !visiting else { return }
+        if let track = currentTrack, currentIndex >= 0 {
+            persistState()
+            departure = ReturnPoint(queue: queue, ids: queueItemIDs, shuffled: shuffledQueue,
+                shuffledIDs: shuffledQueueItemIDs, upcoming: playNextList, upcomingIDs: playNextItemIDs,
+                index: currentIndex, track: track, position: max(0, livePlaybackTime), shuffle: shuffleEnabled,
+                mode: repeatMode, source: source, attempts: attempts)
+        }
+        visiting = true
+    }
+
+    func returnToQueue() {
+        guard let saved = departure else { return }
+        leaveFM()
+        visiting = false
+        departure = nil
+        finishListeningPlayback()
+        queue = saved.queue
+        queueItemIDs = saved.ids
+        shuffledQueue = saved.shuffled
+        shuffledQueueItemIDs = saved.shuffledIDs
+        playNextList = saved.upcoming
+        playNextItemIDs = saved.upcomingIDs
+        shuffleEnabled = saved.shuffle
+        repeatMode = saved.mode
+        currentIndex = saved.index
+        source = saved.source
+        attempts = RouteAttempts(preferredScript: saved.attempts.preferredScript, quality: saved.attempts.quality)
+        startPlaying(saved.track, indexUnchanged: true, resumeAt: saved.position)
+    }
+
+    func chooseScript(_ id: String?) {
+        guard let track = currentTrack else { return }
+        attempts = RouteAttempts(preferredScript: id, quality: attempts.quality)
+        routes.clear()
+        startPlaying(track, indexUnchanged: true, resumeAt: livePlaybackTime)
+    }
+
+    private func resumeOnline() {
+        guard waitingForNetwork, let currentTrack else { return }
+        waitingForNetwork = false
+        startPlaying(currentTrack, indexUnchanged: true, resumeAt: progress)
+    }
+
+    private func checkPlaybackClock() {
+        guard engine.timeControlStatus == .playing, isPlaying, !isScrubbing, !isResolvingSource,
+              let track = currentTrack, let localListeningPlayback, localListeningPlayback.seconds > 0 else { return }
+        if recordedStart != localListeningPlayback.id {
+            recordedStart = localListeningPlayback.id
+            if !IOSUITestMode.hasPlayerFixture { LocalPlaylistStore.shared.recordRecent(track) }
+            if let activeRoute { routes.succeeded(activeRoute) }
+            PlaybackDiagnostics.record(.playing)
+            NowPlayingManager.shared.updateElapsed(livePlaybackTime, rate: Double(playbackRate))
+        }
+        let remaining = duration - livePlaybackTime
+        if remaining > 0, remaining <= 35, repeatMode != .one {
+            let next = playNextList.first ?? (isFMMode ? fmUpcoming.first : activeQueue.dropFirst(max(0, currentIndex + 1)).first)
+            routes.prepare(next)
+        }
+    }
+
+    private func observeMedia(_ item: AVPlayerItem, generation: Int) {
+        if let itemFailureObserver { NotificationCenter.default.removeObserver(itemFailureObserver) }
+        itemFailureObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak self, weak item] note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            Task { @MainActor in
+                guard let item else { return }
+                self?.handlePlaybackItemFailure(itemID: ObjectIdentifier(item), reason: nil,
+                                                 generation: generation, failure: error)
+            }
+        }
+        watchdog?.cancel()
+        watchdog = Task { [weak self, weak item] in
+            var previous = -1.0
+            var idle = 0
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, let item, self.resolveGeneration == generation,
+                      self.engine.currentItem === item else { return }
+                let position = item.currentTime().seconds
+                if !self.isPlaying || self.isScrubbing || self.listeningSeekInProgress || self.fmAdvanceTask != nil {
+                    idle = 0
+                } else if position.isFinite && abs(previous - position) > 0.05 {
+                    previous = position
+                    idle = 0
+                } else {
+                    idle += 1
+                }
+                if idle >= 12 {
+                    self.handlePlaybackItemFailure(itemID: ObjectIdentifier(item), reason: nil, generation: generation)
+                    return
+                }
+            }
+        }
+    }
+
+    private func recoverMedia(_ item: AVPlayerItem, error: NSError?) -> Bool {
+        guard let track = currentTrack, !IOSUITestMode.hasPlayerFixture else { return false }
+        let local = isPlayingLocalFile
+        let lastStatus = item.errorLog()?.events.last?.errorStatusCode ?? 0
+        let code = error?.code ?? (item.error as NSError?)?.code ?? 0
+        let refusal = [401, 403, 451, NSURLErrorUserAuthenticationRequired, NSURLErrorNoPermissionsToReadFile]
+        guard !refusal.contains(lastStatus), !refusal.contains(code),
+              routeRevision == LXSourceStore.shared.configurationRevision else { return false }
+        if !local && routes.offline {
+            settlePlaybackAsPaused()
+            waitingForNetwork = true
+            playbackFailure = "网络不可用，联网后继续播放"
+            return true
+        }
+        guard attempts.fail(activeRoute, local: local) else { return false }
+        if let activeRoute { routes.failed(activeRoute) }
+        let position = PlaybackPositionPolicy.pauseSnapshot(livePosition: item.currentTime().seconds,
+                                                            publishedPosition: progress)
+        startPlaying(track, indexUnchanged: true, resumeAt: max(position, isScrubbing ? progress : 0))
+        return true
+    }
+    #endif
     // MARK: - Engine
 
     private let engine = AVPlayer()
@@ -480,6 +647,8 @@ final class PlayerService: ObservableObject {
         runtimeStarted = true
 
 #if os(iOS)
+        routes.onReconnect = { [weak self] in self?.resumeOnline() }
+        outputName = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
         // Older builds published a custom Live Activity alongside Apple's
         // native Now Playing card. End any activity left by an upgrade and
         // keep the system card as the only lock-screen playback surface.
@@ -502,6 +671,7 @@ final class PlayerService: ObservableObject {
             object: AVAudioSession.sharedInstance(), queue: .main
         ) { [weak self] note in
             MainActor.assumeIsolated {
+                self?.outputName = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
                 guard let self,
                       let reasonValue = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                       let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue),
@@ -667,6 +837,7 @@ final class PlayerService: ObservableObject {
             MainActor.assumeIsolated {
 #if os(iOS)
                 self?.sampleListeningPlayback()
+                self?.checkPlaybackClock()
 #endif
                 guard let self, !self.isScrubbing, !self.isResolvingSource,
                       let item = self.engine.currentItem else { return }
@@ -779,6 +950,7 @@ final class PlayerService: ObservableObject {
         case .began:
             audioSessionActive = false
             wasPlayingBeforeInterruption = isPlaying
+            if isResolvingSource { pause() }
             if isPlaying {
                 // The system already silenced us; sync our state and UI.
                 sampleListeningPlayback(stopping: true)
@@ -793,6 +965,10 @@ final class PlayerService: ObservableObject {
             let shouldResume = wasPlayingBeforeInterruption && options.contains(.shouldResume)
             wasPlayingBeforeInterruption = false
             guard shouldResume else { return }
+            if engine.currentItem == nil {
+                togglePlayPause()
+                return
+            }
             guard activateAudioSession() else {
                 isPlaying = false
                 NowPlayingManager.shared.updateElapsed(progress, rate: 0)
@@ -843,6 +1019,15 @@ final class PlayerService: ObservableObject {
     func play(tracks: [Track], source: PlaySource, startAt track: Track? = nil,
               context: PlayContext? = nil, shuffle: Bool? = nil) {
         guard !tracks.isEmpty else { return }
+        #if os(iOS)
+        if context?.kind == .heartbeat {
+            rememberDeparture()
+            repeatMode = .off
+        } else {
+            visiting = false
+            departure = nil
+        }
+        #endif
         if let context { recordRecent(context) }
         leaveFM()
         if let shuffle { shuffleEnabled = shuffle }
@@ -908,10 +1093,13 @@ final class PlayerService: ObservableObject {
         if isPlaying {
             pause()
             return
-        } else if engine.currentItem == nil || engine.currentItem?.status == .failed {
+        } else if playbackFailure != nil || engine.currentItem == nil || engine.currentItem?.status == .failed {
             // A restored session or failed resource needs a fresh URL. Retain
             // the last position so source retries (including quality changes)
             // resume where the user left off.
+            #if os(iOS)
+            attempts = RouteAttempts(preferredScript: attempts.preferredScript, quality: attempts.quality)
+            #endif
             startPlaying(track, indexUnchanged: true, resumeAt: progress)
             return
         } else {
@@ -931,6 +1119,7 @@ final class PlayerService: ObservableObject {
 
     func pause() {
 #if os(iOS)
+        waitingForNetwork = false
         PlaybackDiagnostics.record(.pause)
         contextTask?.cancel()
         if isStartingFM { leaveFM() }
@@ -1039,6 +1228,9 @@ final class PlayerService: ObservableObject {
 
     func retryCurrentTrack() {
         guard !isResolvingSource, let currentTrack else { return }
+        #if os(iOS)
+        attempts = RouteAttempts(preferredScript: attempts.preferredScript, quality: attempts.quality)
+        #endif
         startPlaying(currentTrack, indexUnchanged: true, resumeAt: progress)
     }
 
@@ -1336,10 +1528,13 @@ final class PlayerService: ObservableObject {
     }
 
     #if os(iOS)
-    func playRadio(tracks: [Track], startingAt track: Track? = nil) {
+    func playRadio(tracks: [Track], startingAt track: Track? = nil,
+                   channel: RoamChannel = .personal, seeds: [Track] = []) {
         guard !tracks.isEmpty else { return }
         contextTask?.cancel()
         leaveFM()
+        radioChannel = channel
+        radioAnchor = seeds
         let ordered = track.map { selected in
             [selected] + tracks.filter { $0.playbackKey != selected.playbackKey }
         } ?? tracks
@@ -1348,6 +1543,9 @@ final class PlayerService: ObservableObject {
     #endif
 
     private func beginFM(with tracks: [Track] = []) {
+        #if os(iOS)
+        rememberDeparture()
+        #endif
         recordRecent(.fm)
         isFMMode = true
         fmSessionID = UUID()
@@ -1430,7 +1628,9 @@ final class PlayerService: ObservableObject {
         }
         if fmUpcoming.isEmpty {
             do {
-                let tracks = try await LocalRadioRecommendations.radio(seeds: LocalPlaylistStore.shared.radioSeeds)
+                let seeds = radioAnchor.isEmpty ? LocalPlaylistStore.shared.radioSeeds : radioAnchor
+                let tracks = try await LocalRadioRecommendations.radio(seeds: seeds, channel: radioChannel,
+                                                                       excluding: fmHistory.seen)
                 guard isCurrentFMSession(session) else { return }
                 fmUpcoming = fmHistory.unseen(tracks)
                 if playQueuedRadioTrack() { return }
@@ -1463,10 +1663,12 @@ final class PlayerService: ObservableObject {
         startPlaying(track, indexUnchanged: true)
         #if os(iOS)
         if fmUpcoming.count <= 4, fmPrefetch == nil {
-            let seeds = LocalPlaylistStore.shared.radioSeeds
+            let seeds = radioAnchor.isEmpty ? LocalPlaylistStore.shared.radioSeeds : radioAnchor
             let offset = fmOffset + 12
             fmPrefetch = Task { [weak self] in
-                let tracks = try? await LocalRadioRecommendations.radio(seeds: seeds, offset: offset)
+                let tracks = try? await LocalRadioRecommendations.radio(seeds: seeds, offset: offset,
+                                                                         channel: self?.radioChannel ?? .personal,
+                                                                         excluding: self?.fmHistory.seen ?? [])
                 guard let self, self.isCurrentFMSession(session) else { return }
                 self.fmPrefetch = nil
                 guard let tracks else { self.fmOffset = 0; return }
@@ -1504,12 +1706,6 @@ final class PlayerService: ObservableObject {
     private func advanceToNext(userInitiated: Bool) {
         #if os(iOS)
         if userInitiated { PlaybackDiagnostics.record(.next) }
-        if userInitiated, fmAdvanceTask == nil, !IOSUITestMode.hasPlayerFixture,
-           let track = currentTrack, let playback = localListeningPlayback,
-           playback.seconds > 0, playback.seconds < 10, !playback.qualifiesForSync(trackDuration: duration),
-           (isFMMode || !playNextList.isEmpty || currentIndex + 1 < activeQueue.count || repeatMode == .all) {
-            LocalPlaylistStore.shared.recordRadioFeedback(track, finished: false)
-        }
         #endif
         if isFMMode {
             requestFMAdvance()
@@ -1615,6 +1811,17 @@ final class PlayerService: ObservableObject {
                               resumeAt: TimeInterval? = nil) {
         let track = track.normalizedForLXPlayback()
 #if os(iOS)
+        if resumeAt == nil { attempts = RouteAttempts() }
+        routeRevision = LXSourceStore.shared.configurationRevision
+        waitingForNetwork = false
+        activeRoute = nil
+        audioSource = ""
+        mediaFormat = nil
+        watchdog?.cancel()
+        if let itemFailureObserver {
+            NotificationCenter.default.removeObserver(itemFailureObserver)
+            self.itemFailureObserver = nil
+        }
         contextTask?.cancel()
         contextTask = nil
         PlaybackDiagnostics.record(.resolving)
@@ -1655,9 +1862,7 @@ final class PlayerService: ObservableObject {
         scrobbleIfNeeded(completed: false)
 #endif
         currentTrack = track
-        #if os(iOS)
-        if !IOSUITestMode.hasPlayerFixture { LocalPlaylistStore.shared.recordRecent(track) }
-        #else
+        #if !os(iOS)
         LocalPlaylistStore.shared.recordRecent(track)
         #endif
         progress = seekCoordinator.initialPlaybackPosition
@@ -1724,7 +1929,7 @@ final class PlayerService: ObservableObject {
 #endif
             }
         }
-        let quality = SettingsManager.shared.audioQuality.rawValue
+        let quality = currentQuality.rawValue
 #if os(macOS)
         let isLXCatalogTrack = track.source != nil
 #endif
@@ -1737,8 +1942,11 @@ final class PlayerService: ObservableObject {
 
 #if os(iOS)
         // Cached downloads and enabled LX sources are the only iOS audio routes.
-        if let local = DownloadManager.shared.record(for: track),
+        if !attempts.skippedLocal, attempts.preferredScript == nil, attempts.quality == nil,
+           let local = DownloadManager.shared.record(for: track),
            FileManager.default.fileExists(atPath: local.fileURL.path) {
+            audioSource = "已下载"
+            routes.clear()
             resolvedURL = local.fileURL
             servedByLXQuality = local.qualityVerified == true ? local.quality : nil
             resolvedRequestQuality = local.quality
@@ -1754,17 +1962,20 @@ final class PlayerService: ObservableObject {
                 return
             }
             do {
-                var resolved: LXUserAPIService.ResolvedURL?
+                var resolved = attempts.recoveries == 0 && attempts.quality == nil && attempts.preferredScript == nil
+                    ? routes.take(track) : nil
                 var lastError: Error?
                 // A signed source URL can expire or fail once while the
                 // provider is waking up. Retry the same track once before
                 // reporting a playback failure; advancing the queue here
                 // would make an intermittent QQ result look like a wrong song.
-                for attempt in 0..<2 {
+                for attempt in 0..<2 where resolved == nil {
                     guard !Task.isCancelled, generation == resolveGeneration else { return }
                     do {
                         resolved = try await LXUserAPIService.shared.resolveMusicURL(
-                            for: track, quality: quality)
+                            for: track, quality: quality,
+                            excluded: attempt == 0 ? attempts.excluded.union(routes.cooling) : attempts.excluded,
+                            preferredScript: attempts.preferredScript)
                         break
                     } catch {
                         guard generation == resolveGeneration, !Task.isCancelled else { return }
@@ -1779,11 +1990,20 @@ final class PlayerService: ObservableObject {
                 guard let resolved else {
                     throw lastError ?? LXUserAPIService.LXError.resolveFailed([])
                 }
+                guard !Task.isCancelled, generation == resolveGeneration else { return }
+                activeRoute = resolved.route
+                audioSource = [resolved.scriptName, resolved.route?.platform].compactMap { $0 }.joined(separator: " · ")
                 resolvedURL = resolved.url
                 servedByLXQuality = resolved.qualityIsVerified ? resolved.quality : nil
                 resolvedRequestQuality = resolved.quality
             } catch {
                 guard !Task.isCancelled, generation == resolveGeneration else { return }
+                if routes.offline {
+                    settlePlaybackAsPaused()
+                    waitingForNetwork = true
+                    playbackFailure = "网络不可用，联网后继续播放"
+                    return
+                }
                 consecutiveFailures += 1
                 let message = PlaybackFailureMessage.source(error)
                 #if os(iOS)
@@ -1862,7 +2082,19 @@ final class PlayerService: ObservableObject {
         guard generation == resolveGeneration else { return }
 
         let item = AVPlayerItem(asset: asset)
-        if let assetTrack, let mix = AudioSpectrum.shared.makeAudioMix(for: assetTrack) {
+        var needsTap = true
+        #if os(iOS)
+        needsTap = !UserDefaults.standard.bool(forKey: "imusic.pureAudio")
+        if let assetTrack {
+            Task { [weak self] in
+                let description = await PlaybackRoutes.format(assetTrack)
+                guard let self, self.resolveGeneration == generation else { return }
+                self.mediaFormat = description
+            }
+        }
+        observeMedia(item, generation: generation)
+        #endif
+        if needsTap, let assetTrack, let mix = AudioSpectrum.shared.makeAudioMix(for: assetTrack) {
             item.audioMix = mix
         } else {
             AudioSpectrum.shared.markUntappable()
@@ -1941,9 +2173,6 @@ final class PlayerService: ObservableObject {
         }
         isPlaying = true
 
-#if os(iOS)
-        PlaybackDiagnostics.record(.playing)
-#endif
 #if !os(iOS)
         if !startScrobbled {
             startScrobbled = true
@@ -1975,7 +2204,7 @@ final class PlayerService: ObservableObject {
 
     private func handlePlaybackItemFailure(itemID: ObjectIdentifier,
                                            reason: String?,
-                                           generation: Int) {
+                                           generation: Int, failure: NSError? = nil) {
         guard generation == resolveGeneration,
               let currentItem = engine.currentItem,
               ObjectIdentifier(currentItem) == itemID,
@@ -1983,6 +2212,7 @@ final class PlayerService: ObservableObject {
         // AVFoundation's localizedDescription may embed the full provider URL.
         #if os(iOS)
         PlaybackDiagnostics.record(.mediaFailed)
+        if recoverMedia(currentItem, error: failure) { return }
         #endif
         playbackFailure = PlaybackFailureMessage.unplayableMedia
         ToastCenter.shared.show(PlaybackFailureMessage.unplayableMedia)
@@ -2317,7 +2547,7 @@ final class PlayerService: ObservableObject {
 
     private func persistState() {
         #if os(iOS)
-        guard !IOSUITestMode.hasPlayerFixture else { return }
+        guard !IOSUITestMode.hasPlayerFixture, departure == nil else { return }
         #endif
         let persistedQueue = Array(queue.prefix(1000))
         let persistedQueueItemIDs = Array(queueItemIDs.prefix(1000))
@@ -2360,7 +2590,8 @@ final class PlayerService: ObservableObject {
             repeatMode: repeatMode.rawValue,
             shuffle: shuffleEnabled,
             recentContexts: recentContexts,
-            playNextQueue: Array(playNextList.prefix(200))
+            playNextQueue: Array(playNextList.prefix(200)),
+            resumeSeconds: livePlaybackTime.isFinite ? max(0, livePlaybackTime) : nil
         )
         let data: Data
         do {
@@ -2397,6 +2628,7 @@ final class PlayerService: ObservableObject {
             state.playNextItemIDs,
             count: playNextList.count
         )
+        repeatMode = RepeatMode(rawValue: state.repeatMode) ?? .off
         shuffleEnabled = state.shuffle
         if shuffleEnabled {
             shuffledQueue = state.shuffledQueue ?? queue.shuffled()
@@ -2437,6 +2669,11 @@ final class PlayerService: ObservableObject {
             currentTrack = restoredTrack
             duration = restoredTrack.duration
             NowPlayingManager.shared.updateMetadata(for: restoredTrack, duration: duration)
+            if let position = state.resumeSeconds, position.isFinite, position > 0,
+               restoredTrack.duration <= 0 || position < restoredTrack.duration {
+                progress = position
+                NowPlayingManager.shared.updateElapsed(position, rate: 0)
+            }
             Task {
                 await loadLyrics(for: restoredTrack, generation: resolveGeneration)
             }

@@ -1,6 +1,15 @@
 #if os(iOS)
 import Foundation
 
+enum RoamChannel: String, CaseIterable, Identifiable {
+    case personal = "私人漫游"
+    case familiar = "熟悉旋律"
+    case discovery = "探索新歌"
+    case similar = "相似歌曲"
+    case offline = "离线漫游"
+    var id: Self { self }
+}
+
 enum LocalRadioRecommendations {
     enum Unavailable: LocalizedError {
         case noListeningHistory
@@ -66,15 +75,19 @@ enum LocalRadioRecommendations {
         do { similar = try await local }
         catch {
             try Task.checkCancellation()
-            if cloud.isEmpty { throw cloudError ?? error }
             similar = []
         }
         let discovery = await fresh ?? []
         try Task.checkCancellation()
         guard account.profile?.userId == owner, account.isLoggedIn == loggedIn else { throw CancellationError() }
         let day = Calendar.current.ordinality(of: .day, in: .era, for: Date()) ?? 0
-        return dailyMix(similar: similar, cloud: cloud, day: day, discovery: discovery,
-                        excluded: LocalPlaylistStore.shared.skipped)
+        let library = LocalPlaylistStore.shared
+        let mix = dailyMix(similar: similar, cloud: cloud, day: day, discovery: discovery,
+                           excluded: library.skipped)
+        if !mix.isEmpty { return mix }
+        let localTracks = familiarTracks(library)
+        if localTracks.isEmpty { throw cloudError ?? Unavailable.noListeningHistory }
+        return Array(localTracks.prefix(30))
     }
 
     static func dailyMix(similar: [Track], cloud: [Track], day: Int,
@@ -112,27 +125,53 @@ enum LocalRadioRecommendations {
         guard !seeds.isEmpty else { throw Unavailable.noListeningHistory }
         let similar = (try? await load(seeds: seeds)) ?? []
         try Task.checkCancellation()
-        let familiar = seeds + library.favoriteTracks.prefix(30)
+        let familiar = seeds + familiarTracks(library).prefix(30)
+        if similar.isEmpty { ToastCenter.shared.show("相似推荐暂不可用，先播放熟悉的歌曲") }
         let result = mix([Array(familiar), similar], pattern: [0, 1, 1, 0, 1], excluded: library.skipped, limit: 30)
         guard !result.isEmpty else { throw Unavailable.noSimilarTracks }
         return result
     }
 
-    @MainActor static func radio(seeds: [Track], offset: Int = 0) async throws -> [Track] {
-        guard !seeds.isEmpty else { throw Unavailable.noListeningHistory }
-        async let fresh = try? NeteaseAPI.personalizedNewSongs(limit: 12)
-        let similar = try await load(seeds: seeds, offset: offset)
+    @MainActor static func familiarTracks(_ library: LocalPlaylistStore) -> [Track] {
+        mix([library.favoriteTracks, library.recentTracks, library.playlists.flatMap(\.tracks)],
+            pattern: [0, 1, 2], excluded: library.skipped, limit: 500)
+    }
+
+    static func spread(_ candidates: [Track], excluding: Set<String>) -> [Track] {
+        var pool = mix([candidates], pattern: [0], excluded: excluding, limit: 120)
+        var result: [Track] = []
+        while !pool.isEmpty && result.count < 30 {
+            let artist = result.last?.artistNames
+            let index = pool.firstIndex { $0.artistNames != artist } ?? 0
+            result.append(pool.remove(at: index))
+        }
+        return result
+    }
+
+    @MainActor static func radio(seeds: [Track], offset: Int = 0,
+                                 channel: RoamChannel = .personal, excluding: Set<String> = []) async throws -> [Track] {
+        let library = LocalPlaylistStore.shared
+        let removed = library.skipped.union(excluding)
+        if channel == .offline {
+            let downloads = DownloadManager.shared.records.filter { FileManager.default.fileExists(atPath: $0.fileURL.path) }
+            return spread(downloads.map(\.track).shuffled(), excluding: removed)
+        }
+        let familiar = familiarTracks(library)
+        if channel == .familiar { return spread(familiar, excluding: removed) }
+        async let fresh = try? NeteaseAPI.personalizedNewSongs(limit: 24)
+        let similar = (try? await load(seeds: seeds, offset: offset)) ?? []
         let discovery = await fresh ?? []
         try Task.checkCancellation()
-        let library = LocalPlaylistStore.shared
-        let recent = Set(library.recentTracks.prefix(10).map(\.playbackKey))
-        let excluded = library.skipped.union(recent).union(seeds.map(\.playbackKey))
-        let recentArtists = Set(library.recentTracks.prefix(6).filter { !library.skipped.contains($0.playbackKey) }.flatMap { $0.artists.map(\.name) })
-        let related = similar.filter { $0.artists.contains { recentArtists.contains($0.name) } }
-        let result = mix([similar, related, discovery.shuffled()], pattern: [0, 0, 1, 0, 0, 2, 0, 1, 0, 0],
-                         excluded: excluded, limit: 30)
-        guard !result.isEmpty else { throw Unavailable.noSimilarTracks }
-        return result
+        let heard = Set(library.recentTracks.prefix(10).map(\.playbackKey))
+        var blocked = removed.union(heard).union(seeds.map(\.playbackKey))
+        if channel == .discovery { blocked.formUnion(familiar.map(\.playbackKey)) }
+        let pools = channel == .similar ? [similar] : [similar, discovery]
+        let picks = mix(pools, pattern: [0, 0, 1], excluded: blocked, limit: 60)
+        if !picks.isEmpty { return spread(picks, excluding: removed) }
+        guard channel == .personal else { throw Unavailable.noSimilarTracks }
+        let fallback = spread(familiar, excluding: removed)
+        if fallback.isEmpty { throw seeds.isEmpty ? Unavailable.noListeningHistory : Unavailable.noSimilarTracks }
+        return fallback
     }
 
     static func reason(for track: Track, seeds: [Track]) -> String {
