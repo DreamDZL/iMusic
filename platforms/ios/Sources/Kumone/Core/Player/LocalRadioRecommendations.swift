@@ -191,11 +191,14 @@ enum LocalRadioRecommendations {
         try Task.checkCancellation()
         guard !seeds.isEmpty else { throw Unavailable.noListeningHistory }
         let cookies = NeteaseClient.shared.scopedCookies()
+        let links = await MainActor.run { ListeningSyncStore.shared.summary.links ?? [:] }
         let matches = await withTaskGroup(of: (Int, Result<Int?, Error>).self) { group in
             for (index, seed) in seeds.enumerated() {
                 group.addTask {
                     let identity = ListeningTrackIdentity(track: seed)
-                    if let id = identity.neteaseID { return (index, .success(id)) }
+                    if let id = identity.neteaseID ?? identity.catalogKey.flatMap({ links[$0] }) {
+                        return (index, .success(id))
+                    }
                     do {
                         return (index, .success(try await NeteaseAPI.matchListeningTrack(identity, using: cookies)))
                     } catch {

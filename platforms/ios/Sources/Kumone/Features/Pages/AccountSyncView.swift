@@ -271,7 +271,7 @@ struct AccountSyncView: View {
             Label("听歌同步", systemImage: "chart.bar.xaxis")
                 .font(.headline)
             HStack(spacing: 10) {
-                syncMetric(title: "本机已同步", value: duration)
+                syncMetric(title: "接口已接收", value: duration)
                 syncMetric(title: "已确认次数", value: "\(summary.acceptedCount)")
                 syncMetric(title: "待同步", value: "\(summary.pending.count)")
             }
@@ -288,6 +288,9 @@ struct AccountSyncView: View {
                 Text("暂无已确认的同步记录")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
+            }
+            NavigationLink { ListeningReview() } label: {
+                Label("查看记录与确认版本", systemImage: "list.bullet.rectangle")
             }
             if summary.unmatchedCount > 0 || summary.uncertainCount > 0 {
                 Text("未匹配 \(summary.unmatchedCount) · 结果未确认 \(summary.uncertainCount)")

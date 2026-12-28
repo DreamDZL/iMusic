@@ -35,34 +35,35 @@ class PlayerPageTransitionGuards(unittest.TestCase):
         self.assertIn("let rect = resolvedRect ?? portraitArtworkRect", overlay)
         self.assertNotIn("if let anchor", overlay)
         self.assertIn(".position(x: rect.midX, y: rect.midY)", overlay)
-        self.assertEqual(layout.count(".modifier(pageSwipe)"), 1)
-        self.assertGreater(overlay.index(".modifier(pageSwipe)"), overlay.index(".position("))
-        self.assertLess(overlay.index(".modifier(pageSwipe)"), overlay.index("appleMusicPlaybackControls("))
+        self.assertEqual(layout.count(".modifier(trackSwipe)"), 1)
+        self.assertGreater(overlay.index(".modifier(trackSwipe)"), overlay.index(".position("))
+        self.assertLess(overlay.index(".modifier(trackSwipe)"), overlay.index("appleMusicPlaybackControls("))
         self.assertIn(".animation(portraitArtworkRect == .zero ? nil : pageAnimation, value: rect)", overlay)
-        self.assertIn('showLyricsOnMobile ? "lyricsHeaderArtwork" : "nowPlayingArtworkImage"', overlay)
-        for token in (".scaleEffect(", ".offset(", "NowPlayingMotion.page"):
+        self.assertIn('(showLyricsOnMobile || queuePageVisible) ? "lyricsHeaderArtwork" : "nowPlayingArtworkImage"', overlay)
+        self.assertEqual(layout.count(".scaleEffect("), 1)
+        self.assertIn("rect.width > 120 && !player.isPlaying ? 0.74 : 1", overlay)
+        for token in (".offset(", "NowPlayingMotion.page"):
             self.assertNotIn(token, layout)
 
-    def test_swipe_recognizes_but_does_not_animate_the_page(self):
-        swipe = self.section("private struct PlayerPageSwipe:", "private final class LyricLineFrameStore")
-        self.assertIn(".simultaneousGesture(", swipe)
-        self.assertIn("NowPlayingPresentationMetrics.pageSwipeTarget(", swipe)
-        self.assertIn("dx > dy * 1.4", swipe)
-        self.assertIn("guard wasHorizontal, let dragRevision", swipe)
-        for token in (".offset(", ".opacity(", "withAnimation(", "@Binding", "pageSwipeOffset"):
-            self.assertNotIn(token, swipe)
+    def test_swipe_changes_tracks_only_on_the_song_page(self):
+        swipe = self.section("private var trackSwipe:", "private var swipePreviewTrack:")
+        self.assertIn("enabled: !showLyricsOnMobile && !queuePageVisible", swipe)
+        self.assertIn("movesContent: false", swipe)
+        self.assertIn("player.next()", swipe)
+        self.assertIn("player.skipToPreviousTrack()", swipe)
+        self.assertNotIn("setLyricsPage(", swipe)
 
-    def test_button_and_swipe_use_one_page_state_update(self):
+    def test_lyrics_button_closes_queue_and_updates_page_atomically(self):
         setter = self.section("private func setLyricsPage(", "private static let deckAccessoryHeight")
         self.assertIn("resumeTask?.cancel()", setter)
         self.assertIn("isUserScrolling = false", setter)
         self.assertIn("isLyricsDragActive = false", setter)
         self.assertNotIn("withAnimation(", setter)
         self.assertIn("withTransaction(Transaction(animation: nil))", setter)
-        self.assertIn("setLyricsPage(target)", setter)
+        self.assertIn("showQueueOnMobile = false", setter)
         accessory = self.section("private var songPageAccessoryControls", "private func accessoryGlyph")
-        self.assertIn("setLyricsPage(!showLyricsOnMobile)", accessory)
-        self.assertIn("reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.9)", self.source)
+        self.assertIn("setLyricsPage(queuePageVisible || !showLyricsOnMobile)", accessory)
+        self.assertIn("reduceMotion ? nil : NowPlayingMotion.page", self.source)
 
     def test_anchor_handoff_retains_owner_without_storing_stale_anchor(self):
         overlay = self.section(".overlayPreferenceValue(PlayerArtworkAnchorKey.self)", "private func artworkPlaceholder")
@@ -75,21 +76,19 @@ class PlayerPageTransitionGuards(unittest.TestCase):
 
     def test_superseded_drag_is_rejected_even_after_aba_page_reversal(self):
         setter = self.section("private func setLyricsPage(", "private static let deckAccessoryHeight")
-        self.assertIn("guard showLyricsOnMobile != showLyrics else { return }", setter)
+        self.assertIn("guard showLyricsOnMobile != showLyrics || queuePageVisible else { return }", setter)
         self.assertIn("pageRevision &+= 1", setter)
-        self.assertIn("guard originRevision == pageRevision else { return }", setter)
-        self.assertLess(setter.index("guard originRevision == pageRevision"), setter.index("setLyricsPage(target)"))
+        self.assertIn("revision: pageRevision", setter)
         reset = self.section(".onChange(of: player.currentTrack?.playbackKey)", ".onChange(of: showLyricsOnMobile)")
         self.assertIn("pageRevision &+= 1", reset)
-        swipe = self.section("private struct PlayerPageSwipe:", "private struct PlayerArtworkAnchorKey:")
-        self.assertIn("@GestureState private var originRevision: UInt?", swipe)
-        self.assertIn("if state == nil { state = revision }", swipe)
-        self.assertIn("lockedRevision = originRevision ?? revision", swipe)
-        self.assertIn("onCommit(target, dragRevision)", swipe)
-        self.assertIn("lockedRevision = nil", swipe)
+        swipe = (PLAYER.parent / "PlayerTrackSwipe.swift").read_text(encoding="utf-8")
+        self.assertIn("!isInvalidated, revision == currentRevision, isHorizontal == true", swipe)
+        self.assertIn("currentRevision: revision", swipe)
+        self.assertIn(".onChange(of: revision)", swipe)
+        self.assertIn("commitTask?.cancel()", swipe)
 
     def test_new_page_cancels_old_hide_task_before_atomic_state_change(self):
-        setter = self.section("private func setLyricsPage(", "/// Left shows lyrics")
+        setter = self.section("private func setLyricsPage(", "private var trackSwipe:")
         self.assertLess(setter.index("lyricsControlsTask?.cancel()"), setter.index("withTransaction("))
         self.assertLess(setter.index("lyricsControlsVisible = true"), setter.index("showLyricsOnMobile = showLyrics"))
 
@@ -100,7 +99,7 @@ class PlayerPageTransitionGuards(unittest.TestCase):
         hide = self.section("private func scheduleLyricsControlsAutoHide", "private var songPageAccessoryControls")
         self.assertIn("lyricsControlsTask?.cancel()", hide)
         self.assertIn("NowPlayingPresentationMetrics.lyricsControlsAutoHideDelay(", hide)
-        self.assertIn("!Task.isCancelled, showLyricsOnMobile, !isLyricsDragActive", hide)
+        self.assertIn("!Task.isCancelled, showLyricsOnMobile, !queuePageVisible, !isLyricsDragActive", hide)
         self.assertIn("!UIAccessibility.isVoiceOverRunning", hide)
         self.assertNotIn(".spring(", hide)
 
@@ -127,14 +126,15 @@ class PlayerPageTransitionGuards(unittest.TestCase):
         self.assertIn("usesSharedArtwork: Bool = false", header)
         self.assertIn("if usesSharedArtwork {", header)
         self.assertIn("artworkPlaceholder(size: 56)", header)
-        self.assertIn('artworkView(size: 56, identifier: "lyricsHeaderArtwork")', header)
+        self.assertIn('artworkView(size: 56, identifier: "lyricsHeaderArtwork", anchorsCollapse: true)', header)
         key = self.section("private struct PlayerArtworkAnchorKey:", "private final class LyricLineFrameStore")
         self.assertIn("static var defaultValue: Anchor<CGRect>? { nil }", key)
         self.assertNotIn("@State", key)
 
-    def test_landscape_and_regular_layout_keep_local_artwork(self):
+    def test_landscape_uses_local_artwork_and_ipad_reuses_compact_layout(self):
         layouts = self.section("private func phoneLandscapeLayout", "private func compactLayout")
-        self.assertIn("artworkView(size: artworkSize)", layouts)
+        self.assertIn("artworkView(size: metrics.artwork, anchorsCollapse: true)", layouts)
+        self.assertIn("return appleMusicCompactLayout(size:", layouts)
         self.assertIn("leftColumn(artworkSize: artworkSize)", layouts)
         self.assertNotIn("usesSharedArtwork: true", layouts)
         self.assertNotIn(".overlayPreferenceValue(PlayerArtworkAnchorKey.self)", layouts)
