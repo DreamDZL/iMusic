@@ -13,7 +13,7 @@ on:
 
 concurrency:
   group: ios-widget-check-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -154,12 +154,16 @@ jobs:
           echo "::notice::$(shasum -a 256 dist/*.ipa)"
 
       - name: Upload widget variant
+        id: widget
         uses: actions/upload-artifact@v6
         with:
           name: iMusic-ios-widget-unsigned
           compression-level: 0
           path: platforms/ios/ios/dist/imusic_ios_3.0_widget.ipa
           if-no-files-found: error
+
+      - name: Record public artifact checksum
+        run: echo "::notice::${{ steps.widget.outputs.artifact-digest }}"
 
       - name: Annotate Xcode failures
         if: failure()
