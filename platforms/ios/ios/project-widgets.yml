@@ -1,0 +1,32 @@
+# Optional signed build. The ordinary IPA uses project.yml.
+include:
+  - project.yml
+options:
+  preGenCommand: >-
+    mkdir -p build &&
+    cp Config/Info.plist build/WidgetApp.plist &&
+    /usr/libexec/PlistBuddy -c 'Add :NSSupportsLiveActivities bool true' build/WidgetApp.plist
+targets:
+  KumoneIOS:
+    dependencies:
+      - target: MusicWidget
+        embed: true
+    settings:
+      base:
+        INFOPLIST_FILE: build/WidgetApp.plist
+  MusicWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - MusicWidget/MusicWidget.swift
+      - ../Sources/Kumone/Core/Player/MoumusicPlaybackActivity.swift
+    settings:
+      base:
+        PRODUCT_NAME: MusicWidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.dreamzl.imusic.ios.widget
+        INFOPLIST_FILE: MusicWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ""
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "5.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) IMUSIC_WIDGET
+        APPLICATION_EXTENSION_API_ONLY: YES

@@ -2,8 +2,7 @@
 import ActivityKit
 import Foundation
 
-/// Legacy attributes kept so the app can close Live Activities created by
-/// older builds during migration. New builds do not ship a Live Activity widget.
+/// Shared with the optional widget target. Retain all fields used by legacy activities.
 @available(iOS 16.1, *)
 public struct MoumusicPlaybackActivityAttributes: ActivityAttributes {
     public struct ContentState: Codable, Hashable {
@@ -68,21 +67,58 @@ public struct MoumusicPlaybackActivityAttributes: ActivityAttributes {
     }
 }
 
-/// Cleans up Live Activities created by older versions of the app. Playback
-/// uses Apple's native Now Playing card exclusively.
-@available(iOS 16.2, *)
+#if !IMUSIC_WIDGET
+import UIKit
+
 @MainActor
 final class MoumusicPlaybackActivityManager {
     static let shared = MoumusicPlaybackActivityManager()
+    static let installed = Bundle.main.object(forInfoDictionaryKey: "NSSupportsLiveActivities") as? Bool == true
+    private typealias PlaybackActivity = Activity<MoumusicPlaybackActivityAttributes>
+    private var activity: PlaybackActivity?
+    private var updateTask: Task<Void, Never>?
 
     private init() {}
 
     func endExistingActivities() {
+        updateTask?.cancel()
+        activity = nil
+        let previous = PlaybackActivity.activities
         Task {
-            for activity in Activity<MoumusicPlaybackActivityAttributes>.activities {
-                await activity.end(nil, dismissalPolicy: .immediate)
+            for activity in previous { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    func refresh(_ player: PlayerService, elapsed: TimeInterval, rate: Double) {
+        guard Self.installed, UserDefaults.standard.bool(forKey: "imusic.liveActivity"),
+              let track = player.currentTrack, !IOSUITestMode.isEnabled else { return }
+        guard rate > 0, player.isPlaying else {
+            if activity != nil { endExistingActivities() }
+            return
+        }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let state = MoumusicPlaybackActivityAttributes.ContentState(
+            title: String(track.name.prefix(120)), artist: String(track.artistNames.prefix(120)), artworkURL: nil,
+            elapsed: elapsed.isFinite ? elapsed : 0, duration: player.duration.isFinite ? player.duration : 0,
+            isPlaying: true, playbackRate: rate)
+        let content = ActivityContent(state: state, staleDate: state.playbackInterval.upperBound.addingTimeInterval(30))
+        if let activity, activity.activityState == .active || activity.activityState == .stale {
+            let old = activity.content.state
+            let expected = old.elapsed + Date.now.timeIntervalSince(old.updatedAt) * old.playbackRate
+            guard old.title != state.title || old.artist != state.artist || old.duration != state.duration
+                || old.playbackRate != rate || abs(expected - elapsed) > 2 else { return }
+            updateTask?.cancel()
+            updateTask = Task { await activity.update(content) }
+        } else if UIApplication.shared.applicationState == .active {
+            do {
+                activity = try PlaybackActivity.request(attributes: .init(sessionID: UUID().uuidString),
+                                                         content: content, pushType: nil)
+            } catch {
+                UserDefaults.standard.set(false, forKey: "imusic.liveActivity")
+                ToastCenter.shared.show("无法启动实时活动，请检查系统权限")
             }
         }
     }
 }
+#endif
 #endif

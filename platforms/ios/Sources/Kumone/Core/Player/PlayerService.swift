@@ -338,6 +338,7 @@ final class PlayerService: ObservableObject {
             UserDefaults.standard.set(Double(playbackRate), forKey: "player.playbackRate")
             guard isPlaying else { return }
 #if os(iOS)
+            stopTransition()
             sampleListeningPlayback(stopping: true)
 #endif
             engine.rate = playbackRate
@@ -501,6 +502,120 @@ final class PlayerService: ObservableObject {
         startPlaying(currentTrack, indexUnchanged: true, resumeAt: progress)
     }
 
+    private(set) var standbyEngine = AVPlayer()
+    private struct PreparedDownload {
+        let file: DownloadManager.Record
+        let analyzer: AudioSpectrum
+        let mediaTrack: AVAssetTrack
+    }
+    private var preparedDownload: PreparedDownload?
+    private var preparingFile: URL?
+    private var preparingDownload: Task<Void, Never>?
+    private var ramp: Task<Void, Never>?
+
+    private func stopTransition() {
+        preparingDownload?.cancel()
+        preparingDownload = nil
+        preparingFile = nil
+        preparedDownload = nil
+        ramp?.cancel()
+        ramp = nil
+        standbyEngine.pause()
+        standbyEngine.replaceCurrentItem(with: nil)
+        engine.volume = 1
+    }
+
+    /// Only transition between two accessible files in the ordinary playback queue.
+    /// Re-read the queue and the download manifest at the actual transition point.
+    private func transitionIfReady(remaining: Double) -> Bool {
+        guard ramp == nil, isPlayingLocalFile, !visiting, !isFMMode, !isScrubbing,
+              repeatMode != .one, playbackRate == 1, !sleepTimer.state.isActive, playNextList.isEmpty,
+              currentIndex >= 0, activeQueue.indices.contains(currentIndex + 1),
+              !UserDefaults.standard.bool(forKey: "imusic.pureAudio"),
+              let name = UserDefaults.standard.string(forKey: "imusic.localTransition"),
+              let mode = LocalTransition(rawValue: name), mode != .off,
+              let next = DownloadManager.shared.record(for: activeQueue[currentIndex + 1].normalizedForLXPlayback()),
+              FileManager.default.fileExists(atPath: next.fileURL.path) else { return false }
+
+        if preparingFile != next.fileURL {
+            guard remaining > 0 else { return false }
+            stopTransition()
+            preparingFile = next.fileURL
+            preparingDownload = Task { [weak self] in
+                let asset = AVURLAsset(url: next.fileURL)
+                guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
+                      !Task.isCancelled, let self, self.preparingFile == next.fileURL else { return }
+                let item = AVPlayerItem(asset: asset)
+                let analyzer = AudioSpectrum.shared.nextAnalyzer()
+                item.audioMix = analyzer.makeAudioMix(for: track)
+                if item.audioMix == nil { analyzer.markUntappable() }
+                self.standbyEngine.actionAtItemEnd = .pause
+                self.standbyEngine.volume = 0
+                self.standbyEngine.replaceCurrentItem(with: item)
+                self.preparedDownload = PreparedDownload(file: next, analyzer: analyzer, mediaTrack: track)
+            }
+            return false
+        }
+        guard let preparedDownload, preparedDownload.file == next,
+              standbyEngine.currentItem?.status == .readyToPlay,
+              let overlap = mode.overlap(remaining: remaining, duration: duration) else { return false }
+        if let currentTrack, localListeningPlayback?.heardMost(of: duration) == true {
+            LocalPlaylistStore.shared.recordRadioFeedback(currentTrack, finished: true)
+        }
+        currentIndex += 1
+        startPlaying(activeQueue[currentIndex], overlap: overlap)
+        return true
+    }
+
+    private func promoteDownload(_ prepared: PreparedDownload, item: AVPlayerItem,
+                                 overlap: Double, generation: Int) {
+        if let timeObserver { engine.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        statusObservation?.invalidate()
+        let old = engine
+        engine = standbyEngine
+        standbyEngine = old
+        preparedDownload = nil
+        preparingFile = nil
+        preparingDownload = nil
+        installTimeObserver()
+        observeEngineStatus()
+        AudioSpectrum.shared.activate(prepared.analyzer)
+        audioSource = "已下载"
+        requestedQuality = prepared.file.quality
+        servedQuality = prepared.file.qualityVerified == true ? prepared.file.quality : nil
+        isResolvingSource = false
+        observeMedia(item, generation: generation)
+        bindItem(item, generation: generation)
+        engine.volume = overlap > 0 ? 0 : 1
+        engine.playImmediately(atRate: 1)
+        sampleListeningPlayback()
+        readFormat(prepared.mediaTrack, generation: generation)
+        ramp = Task { [weak self] in
+            let start = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                guard let self, generation == self.resolveGeneration else { return }
+                let elapsed = ProcessInfo.processInfo.systemUptime - start
+                let gains = LocalTransition.gains(elapsed: elapsed, duration: overlap)
+                self.engine.volume = gains.incoming
+                self.standbyEngine.volume = gains.outgoing
+                if elapsed >= overlap {
+                    self.stopTransition()
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+            }
+        }
+    }
+
+    private func readFormat(_ track: AVAssetTrack, generation: Int) {
+        Task { [weak self] in
+            let description = await PlaybackRoutes.format(track)
+            guard let self, self.resolveGeneration == generation else { return }
+            self.mediaFormat = description
+        }
+    }
+
     private func checkPlaybackClock() {
         guard engine.timeControlStatus == .playing, isPlaying, !isScrubbing, !isResolvingSource,
               let track = currentTrack, let localListeningPlayback, localListeningPlayback.seconds > 0 else { return }
@@ -511,8 +626,10 @@ final class PlayerService: ObservableObject {
             PlaybackDiagnostics.record(.playing)
             NowPlayingManager.shared.updateElapsed(livePlaybackTime, rate: Double(playbackRate))
         }
-        let remaining = duration - livePlaybackTime
+        let itemDuration = engine.currentItem?.duration.seconds ?? .nan
+        let remaining = (itemDuration.isFinite && itemDuration > 0 ? itemDuration : duration) - livePlaybackTime
         if remaining > 0, remaining <= 35, repeatMode != .one {
+            if itemDuration.isFinite, transitionIfReady(remaining: remaining) { return }
             let next = playNextList.first ?? (isFMMode ? fmUpcoming.first : activeQueue.dropFirst(max(0, currentIndex + 1)).first)
             routes.prepare(next)
         }
@@ -585,7 +702,7 @@ final class PlayerService: ObservableObject {
     #endif
     // MARK: - Engine
 
-    private let engine = AVPlayer()
+    private var engine = AVPlayer()
 
     /// Live playback position straight from the player, for smooth per-frame
     /// karaoke highlighting (the published `progress` is intentionally coarse).
@@ -662,9 +779,7 @@ final class PlayerService: ObservableObject {
 #if os(iOS)
         routes.onReconnect = { [weak self] in self?.resumeOnline() }
         outputName = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
-        // Older builds published a custom Live Activity alongside Apple's
-        // native Now Playing card. End any activity left by an upgrade and
-        // keep the system card as the only lock-screen playback surface.
+        // Clear orphaned activities from the previous process before restoring playback.
         if #available(iOS 16.2, *) {
             MoumusicPlaybackActivityManager.shared.endExistingActivities()
         }
@@ -697,14 +812,7 @@ final class PlayerService: ObservableObject {
         installTimeObserver()
         observePowerStateChanges()
 
-        statusObservation = engine.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-            Task { @MainActor in
-                self?.isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-#if os(iOS)
-                self?.sampleListeningPlayback()
-#endif
-            }
-        }
+        observeEngineStatus()
 
         NowPlayingManager.shared.attach(to: self, engine: engine)
         restoreState()
@@ -833,6 +941,18 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    private func observeEngineStatus() {
+        statusObservation = engine.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            Task { @MainActor in
+                guard self?.engine === player else { return }
+                self?.isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+#if os(iOS)
+                self?.sampleListeningPlayback()
+#endif
+            }
+        }
+    }
+
     private func installTimeObserver() {
         if let timeObserver {
             engine.removeTimeObserver(timeObserver)
@@ -919,6 +1039,7 @@ final class PlayerService: ObservableObject {
     /// Keep the selected track and elapsed position available for retry.
     private func settlePlaybackAsPaused(preservingCurrentItemForRetry: Bool = false) {
 #if os(iOS)
+        stopTransition()
         sampleListeningPlayback(stopping: true)
 #endif
         engine.pause()
@@ -961,6 +1082,7 @@ final class PlayerService: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
         switch type {
         case .began:
+            stopTransition()
             audioSessionActive = false
             let wasPlaying = isPlaying
             if isResolvingSource || waitingForNetwork { pause() }
@@ -1139,6 +1261,7 @@ final class PlayerService: ObservableObject {
 
     func pause() {
 #if os(iOS)
+        stopTransition()
         wasPlayingBeforeInterruption = false
         if waitingForNetwork { playbackFailure = "已暂停，点按播放以重新连接" }
         waitingForNetwork = false
@@ -1310,6 +1433,7 @@ final class PlayerService: ObservableObject {
         seekRevision &+= 1
         let itemAvailable = !isResolvingSource && engine.currentItem != nil
 #if os(iOS)
+        stopTransition()
         sampleListeningPlayback(stopping: true)
         listeningSeekInProgress = itemAvailable || isResolvingSource
 #endif
@@ -1789,6 +1913,7 @@ final class PlayerService: ObservableObject {
     private func handleItemEnded() {
         guard isPlaying else { return }
 #if os(iOS)
+        if transitionIfReady(remaining: 0) { return }
         if let track = currentTrack, !IOSUITestMode.hasPlayerFixture,
            localListeningPlayback?.heardMost(of: duration) == true {
             LocalPlaylistStore.shared.recordRadioFeedback(track, finished: true)
@@ -1831,7 +1956,7 @@ final class PlayerService: ObservableObject {
     // MARK: - Source resolution
 
     private func startPlaying(_ track: Track, indexUnchanged: Bool = false,
-                              resumeAt: TimeInterval? = nil) {
+                              resumeAt: TimeInterval? = nil, overlap: Double? = nil) {
         let track = track.normalizedForLXPlayback()
 #if os(iOS)
         if resumeAt == nil { attempts = RouteAttempts() }
@@ -1865,17 +1990,21 @@ final class PlayerService: ObservableObject {
         playbackFailure = nil
         isScrubbing = false
         isResolvingSource = true
-        // Stop and detach the previous item before starting an asynchronous
-        // URL/lyric resolution. Otherwise a fast next/previous tap leaves the
-        // old AVPlayerItem audible until the new source responds.
-        PlaybackItemTransition.prepareForTrackChange(
-            player: engine,
-            coordinator: &seekCoordinator,
-            resumingAt: resumeAt
-        )
-#if os(iOS)
-        deactivateAudioSession()
-#endif
+        if overlap == nil {
+            #if os(iOS)
+            stopTransition()
+            #endif
+            PlaybackItemTransition.prepareForTrackChange(
+                player: engine,
+                coordinator: &seekCoordinator,
+                resumingAt: resumeAt
+            )
+            #if os(iOS)
+            deactivateAudioSession()
+            #endif
+        } else {
+            seekCoordinator.beginTrackChange(resumingAt: nil)
+        }
         if let old = endObserver {
             NotificationCenter.default.removeObserver(old)
             endObserver = nil
@@ -1928,6 +2057,14 @@ final class PlayerService: ObservableObject {
         }
         #endif
 
+        resolveLyrics(track, generation: generation)
+        #if os(iOS)
+        if let overlap, let preparedDownload, let item = standbyEngine.currentItem {
+            sourceResolutionTask = nil
+            promoteDownload(preparedDownload, item: item, overlap: overlap, generation: generation)
+            return
+        }
+        #endif
         sourceResolutionTask = Task { [weak self] in
             guard let self else { return }
             await self.resolveAndLoad(track, generation: generation)
@@ -1935,6 +2072,9 @@ final class PlayerService: ObservableObject {
                 self.sourceResolutionTask = nil
             }
         }
+    }
+
+    private func resolveLyrics(_ track: Track, generation: Int) {
         lyricsResolutionTask = Task { [weak self] in
             guard let self else { return }
             await self.loadLyrics(for: track, generation: generation)
@@ -2116,13 +2256,7 @@ final class PlayerService: ObservableObject {
         var needsTap = true
         #if os(iOS)
         needsTap = !UserDefaults.standard.bool(forKey: "imusic.pureAudio")
-        if let assetTrack {
-            Task { [weak self] in
-                let description = await PlaybackRoutes.format(assetTrack)
-                guard let self, self.resolveGeneration == generation else { return }
-                self.mediaFormat = description
-            }
-        }
+        if let assetTrack { readFormat(assetTrack, generation: generation) }
         observeMedia(item, generation: generation)
         #endif
         if needsTap, let assetTrack, let mix = AudioSpectrum.shared.makeAudioMix(for: assetTrack) {
@@ -2131,31 +2265,8 @@ final class PlayerService: ObservableObject {
             AudioSpectrum.shared.markUntappable()
         }
 
-        if let old = endObserver {
-            NotificationCenter.default.removeObserver(old)
-        }
-        let endedItemID = ObjectIdentifier(item)
-        endObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, generation == self.resolveGeneration,
-                      let currentItem = self.engine.currentItem,
-                      ObjectIdentifier(currentItem) == endedItemID else { return }
-                self.handleItemEnded()
-            }
-        }
         engine.replaceCurrentItem(with: item)
-        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
-            guard observedItem.status == .failed else { return }
-            let itemID = ObjectIdentifier(observedItem)
-            let reason = observedItem.error?.localizedDescription
-            Task { @MainActor [weak self] in
-                self?.handlePlaybackItemFailure(
-                    itemID: itemID, reason: reason, generation: generation
-                )
-            }
-        }
+        bindItem(item, generation: generation)
         let seekPosition = seekCoordinator.takePendingPosition()
         if let seekPosition {
 #if os(iOS)
@@ -2231,6 +2342,33 @@ final class PlayerService: ObservableObject {
             NowPlayingManager.shared.updateMetadata(for: track, duration: duration)
         }
 #endif
+    }
+
+    private func bindItem(_ item: AVPlayerItem, generation: Int) {
+        if let old = endObserver {
+            NotificationCenter.default.removeObserver(old)
+        }
+        let endedItemID = ObjectIdentifier(item)
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, generation == self.resolveGeneration,
+                      let currentItem = self.engine.currentItem,
+                      ObjectIdentifier(currentItem) == endedItemID else { return }
+                self.handleItemEnded()
+            }
+        }
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            guard observedItem.status == .failed else { return }
+            let itemID = ObjectIdentifier(observedItem)
+            let reason = observedItem.error?.localizedDescription
+            Task { @MainActor [weak self] in
+                self?.handlePlaybackItemFailure(
+                    itemID: itemID, reason: reason, generation: generation
+                )
+            }
+        }
     }
 
     private func handlePlaybackItemFailure(itemID: ObjectIdentifier,
