@@ -130,12 +130,14 @@ jobs:
             "dist/imusic_ios_${RELEASE_VERSION}.ipa" \
             --expected-version "$RELEASE_VERSION" \
             --expected-bundle-id com.dreamzl.imusic.ios
+          echo "::notice::$(shasum -a 256 dist/*.ipa)"
 
       - name: Upload IPA
         id: device_artifact
         uses: actions/upload-artifact@v6
         with:
           name: iMusic-ios-unsigned
+          compression-level: 0
           path: platforms/ios/ios/dist/imusic_ios_${{ steps.version.outputs.marketing_version }}.ipa
           if-no-files-found: error
 
@@ -166,6 +168,17 @@ jobs:
           xcrun simctl boot "$destination_id"
           xcrun simctl bootstatus "$destination_id" -b
           echo "SIMULATOR_ID=$destination_id" >> "$GITHUB_ENV"
+
+      - name: Run feature tests
+        timeout-minutes: 40
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
+        working-directory: platforms/ios/ios
+        run: |
+          set -euo pipefail
+          xcodebuild test -project KumoneIOS.xcodeproj -scheme KumoneIOS \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -parallel-testing-enabled NO -derivedDataPath build/test-derived \
+            -skip-testing:KumoneIOSUITests CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/feature.log
 
       - name: Run iOS 27 UI regression tests
         timeout-minutes: 30

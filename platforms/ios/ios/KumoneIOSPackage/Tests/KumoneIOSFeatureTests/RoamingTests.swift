@@ -25,6 +25,23 @@ private func sample(_ id: Int, artist: String = "A") -> Track {
     #expect(exhausted)
 }
 
+@Test func retryLowersTheTierOnceAndNeverReusesAnExcludedRoute() {
+    let tiers = ["128k", "320k", "flac", "flac24bit"]
+    let failed = AudioRoute(script: "one", platform: "wy", tier: "320k")
+    let lower = RouteAttempts.tier(best: "flac", ascending: tiers, excluded: [],
+                                   script: "one", platform: "wy", retry: true)
+    #expect(lower == "320k")
+    let skip = RouteAttempts.tier(best: "flac", ascending: tiers, excluded: [failed],
+                                  script: "one", platform: "wy", retry: true)
+    #expect(skip == "128k")
+    let single = RouteAttempts.tier(best: "128k", ascending: tiers, excluded: [],
+                                    script: "one", platform: "wy", retry: true)
+    #expect(single == "128k")
+    let blocked = RouteAttempts.tier(best: "320k", ascending: ["320k"], excluded: [failed],
+                                     script: "one", platform: "wy", retry: true)
+    #expect(blocked == nil)
+}
+
 @Test func newBatchSkipsDisplayedAndSpreadsAdjacentArtists() {
     let tracks = [sample(1), sample(2), sample(3, artist: "B"), sample(2), sample(4)]
     let result = LocalRadioRecommendations.spread(tracks, excluding: [tracks[0].playbackKey])
@@ -183,4 +200,21 @@ private func sample(_ id: Int, artist: String = "A") -> Track {
     #expect(pinned.route?.script == "first")
     #expect(pinned.quality == "320k")
     #expect(!pinned.qualityIsVerified)
+}
+
+@MainActor @Test func sourceReturningOnlyLowerTierCanRecoverOnRetry() async throws {
+    let source = LXSourceStore.Source(id: "tier", name: "fixture", description: "", version: "1",
+        author: "", homepage: "", script: #"""
+        lx.on(lx.EVENT_NAMES.request, ({info}) => {
+            if (info.type !== '320k') throw new Error('unsupported tier')
+            return 'https://fixture.invalid/320k'
+        })
+        lx.send(lx.EVENT_NAMES.inited, {sources:{wy:{type:'music',actions:['musicUrl'],qualitys:['320k','flac']}}})
+        """#, sourceURL: nil)
+    let resolver = LXUserAPIService(sourceSnapshot: { (0, [source]) }, platformFallbackEnabled: { false })
+    let initial = try? await resolver.resolveMusicURL(for: sample(1), quality: "lossless")
+    #expect(initial == nil)
+    let retry = try await resolver.resolveMusicURL(for: sample(1), quality: "lossless", retry: true)
+    #expect(retry.quality == "320k")
+    #expect(!retry.qualityIsVerified)
 }

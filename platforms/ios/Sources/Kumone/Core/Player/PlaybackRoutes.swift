@@ -40,6 +40,16 @@ struct RouteAttempts {
     var quality: AudioQuality?
     var recoveries = 0
 
+    static func tier(best: String, ascending: [String], excluded: Set<AudioRoute>,
+                     script: String, platform: String, retry: Bool) -> String? {
+        let alternatives = [best] + ascending.prefix(while: { $0 != best }).reversed()
+        let available = alternatives.filter {
+            !excluded.contains(AudioRoute(script: script, platform: platform, tier: $0))
+        }
+        // On a second pass, a single supported tier is still worth a transient retry.
+        return retry && available.count > 1 ? available[1] : available.first
+    }
+
     mutating func fail(_ route: AudioRoute?, local: Bool) -> Bool {
         guard recoveries < 3 else { return false }
         if local {
@@ -67,7 +77,7 @@ final class PlaybackRoutes {
     private var expiry: TimeInterval = 0
     private let monitor = NWPathMonitor()
     private(set) var offline = false
-    private var expensive = false
+    private var expensive = true
     var onReconnect: (() -> Void)?
     private var cooldown: [AudioRoute: TimeInterval] = [:]
     private var failures: [AudioRoute: Int] = [:]
