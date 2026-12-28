@@ -13,7 +13,7 @@ on:
 
 concurrency:
   group: ios-release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -34,7 +34,73 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate
 
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's/^MARKETING_VERSION[[:space:]]*=[[:space:]]*//p' platforms/ios/ios/Config/Shared.xcconfig | head -n 1 | tr -d '[:space:]')"
+          fi
+
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid marketing version: $version" >&2
+            exit 1
+          fi
+
+          echo "marketing_version=$version" >> "$GITHUB_OUTPUT"
+          echo "build_number=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "Building iMusic $version ($GITHUB_RUN_NUMBER)"
+
+      - name: Build unsigned iOS app
+        working-directory: platforms/ios/ios
+        env:
+          MARKETING_VERSION: ${{ steps.version.outputs.marketing_version }}
+          CURRENT_PROJECT_VERSION: ${{ steps.version.outputs.build_number }}
+        run: |
+          mkdir -p build
+          set -o pipefail
+          xcodebuild \
+            -project KumoneIOS.xcodeproj \
+            -scheme KumoneIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM= \
+            build 2>&1 | tee build/release.log
+
+      - name: Verify app bundle version
+        working-directory: platforms/ios/ios
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.marketing_version }}
+        run: |
+          app="build/Build/Products/Release-iphoneos/iMusic.app"
+          actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")"
+          echo "Bundle version: $actual ($build)"
+          if [[ "$actual" != "$EXPECTED_VERSION" ]]; then
+            echo "Bundle version mismatch: expected $EXPECTED_VERSION, got $actual" >&2
+            exit 1
+          fi
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
+          if [[ "$bundle_id" != "com.dreamzl.imusic.ios" ]]; then
+            echo "Bundle identifier mismatch: $bundle_id" >&2
+            exit 1
+          fi
+          promotion="$(/usr/libexec/PlistBuddy -c 'Print :CADisableMinimumFrameDurationOnPhone' "$app/Info.plist")"
+          if [[ "$promotion" != "true" ]]; then
+            echo "Built app is missing its ProMotion timing opt-in" >&2
+            exit 1
+          fi
+
       - name: Run feature tests
+        timeout-minutes: 45
         working-directory: platforms/ios/ios
         run: |
           destination_id="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; print(next((device["udid"] for runtime in devices.values() for device in runtime if device.get("isAvailable") and device["name"].startswith("iPhone")), ""))')"
@@ -115,70 +181,6 @@ jobs:
             platforms/ios/ios/build/tag-ui-tests.xcresult
             platforms/ios/ios/build/ui-attachments
           if-no-files-found: warn
-
-      - name: Resolve release version
-        id: version
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          else
-            version="$(sed -n 's/^MARKETING_VERSION[[:space:]]*=[[:space:]]*//p' platforms/ios/ios/Config/Shared.xcconfig | head -n 1 | tr -d '[:space:]')"
-          fi
-
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid marketing version: $version" >&2
-            exit 1
-          fi
-
-          echo "marketing_version=$version" >> "$GITHUB_OUTPUT"
-          echo "build_number=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
-          echo "Building iMusic $version ($GITHUB_RUN_NUMBER)"
-
-      - name: Build unsigned iOS app
-        working-directory: platforms/ios/ios
-        env:
-          MARKETING_VERSION: ${{ steps.version.outputs.marketing_version }}
-          CURRENT_PROJECT_VERSION: ${{ steps.version.outputs.build_number }}
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project KumoneIOS.xcodeproj \
-            -scheme KumoneIOS \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            MARKETING_VERSION="$MARKETING_VERSION" \
-            CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            DEVELOPMENT_TEAM= \
-            build 2>&1 | tee build/release.log
-
-      - name: Verify app bundle version
-        working-directory: platforms/ios/ios
-        env:
-          EXPECTED_VERSION: ${{ steps.version.outputs.marketing_version }}
-        run: |
-          app="build/Build/Products/Release-iphoneos/iMusic.app"
-          actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")"
-          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")"
-          echo "Bundle version: $actual ($build)"
-          if [[ "$actual" != "$EXPECTED_VERSION" ]]; then
-            echo "Bundle version mismatch: expected $EXPECTED_VERSION, got $actual" >&2
-            exit 1
-          fi
-          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
-          if [[ "$bundle_id" != "com.dreamzl.imusic.ios" ]]; then
-            echo "Bundle identifier mismatch: $bundle_id" >&2
-            exit 1
-          fi
-          promotion="$(/usr/libexec/PlistBuddy -c 'Print :CADisableMinimumFrameDurationOnPhone' "$app/Info.plist")"
-          if [[ "$promotion" != "true" ]]; then
-            echo "Built app is missing its ProMotion timing opt-in" >&2
-            exit 1
-          fi
 
       - name: Package unsigned IPA
         working-directory: platforms/ios/ios
