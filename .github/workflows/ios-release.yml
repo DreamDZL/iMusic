@@ -62,7 +62,7 @@ jobs:
         run: |
           mkdir -p build
           set -o pipefail
-          xcodebuild \
+          xcodebuild -jobs 2 \
             -project KumoneIOS.xcodeproj \
             -scheme KumoneIOS \
             -configuration Release \
