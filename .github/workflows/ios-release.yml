@@ -54,6 +54,7 @@ jobs:
           echo "Building iMusic $version ($GITHUB_RUN_NUMBER)"
 
       - name: Build unsigned iOS app
+        timeout-minutes: 30
         working-directory: platforms/ios/ios
         env:
           MARKETING_VERSION: ${{ steps.version.outputs.marketing_version }}
