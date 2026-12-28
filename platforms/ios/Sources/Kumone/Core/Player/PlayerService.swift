@@ -413,14 +413,13 @@ final class PlayerService: ObservableObject {
 
     func selectQuality(_ quality: AudioQuality) {
         guard let track = currentTrack else { return }
-        let resumeAt = progress
         #if os(iOS)
         attempts = RouteAttempts(preferredScript: attempts.preferredScript, quality: quality)
-        routes.clear()
+        applyRouteSelection(to: track)
         #else
         SettingsManager.shared.audioQuality = quality
+        startPlaying(track, indexUnchanged: true, resumeAt: progress)
         #endif
-        startPlaying(track, indexUnchanged: true, resumeAt: resumeAt)
     }
 
     #if os(iOS)
@@ -446,6 +445,7 @@ final class PlayerService: ObservableObject {
     private var radioAnchor: [Track] = []
     private var attempts = RouteAttempts()
     private var activeRoute: AudioRoute?
+    private var recoveringRoute = false
     private var routeRevision = 0
     private var watchdog: Task<Void, Never>?
     private var itemFailureObserver: NSObjectProtocol?
@@ -492,8 +492,32 @@ final class PlayerService: ObservableObject {
     func chooseScript(_ id: String?) {
         guard let track = currentTrack else { return }
         attempts = RouteAttempts(preferredScript: id, quality: attempts.quality)
+        applyRouteSelection(to: track)
+    }
+
+    private func applyRouteSelection(to track: Track) {
         routes.clear()
-        startPlaying(track, indexUnchanged: true, resumeAt: livePlaybackTime)
+        let position = livePlaybackTime
+        guard !canPause else {
+            startPlaying(track, indexUnchanged: true, resumeAt: position)
+            return
+        }
+        // A paused selection must not open an audio session or leave the old item resumable.
+        wasPlayingBeforeInterruption = false
+        watchdog?.cancel()
+        itemStatusObservation?.invalidate()
+        stopTransition()
+        PlaybackItemTransition.prepareForTrackChange(player: engine, coordinator: &seekCoordinator,
+                                                     resumingAt: position)
+        progress = position
+        listeningSeekInProgress = false
+        isScrubbing = false
+        playbackFailure = nil
+        servedQuality = nil
+        requestedQuality = nil
+        mediaFormat = nil
+        audioSource = "下次播放时生效"
+        persistState()
     }
 
     private func resumeOnline() {
@@ -619,10 +643,13 @@ final class PlayerService: ObservableObject {
     private func checkPlaybackClock() {
         guard engine.timeControlStatus == .playing, isPlaying, !isScrubbing, !isResolvingSource,
               let track = currentTrack, let localListeningPlayback, localListeningPlayback.seconds > 0 else { return }
+        if let activeRoute, recoveringRoute {
+            routes.succeeded(activeRoute)
+            recoveringRoute = false
+        }
         if recordedStart != localListeningPlayback.id {
             recordedStart = localListeningPlayback.id
             if !IOSUITestMode.hasPlayerFixture { LocalPlaylistStore.shared.recordRecent(track) }
-            if let activeRoute { routes.succeeded(activeRoute) }
             PlaybackDiagnostics.record(.playing)
             NowPlayingManager.shared.updateElapsed(livePlaybackTime, rate: Double(playbackRate))
         }
@@ -685,7 +712,7 @@ final class PlayerService: ObservableObject {
         guard !refusal.contains(lastStatus), !refusal.contains(code),
               routeRevision == LXSourceStore.shared.configurationRevision else { return false }
         if !local && routes.offline {
-            let resume = livePlaybackTime
+            let resume = isScrubbing ? progress : livePlaybackTime
             settlePlaybackAsPaused()
             progress = resume
             waitingForNetwork = true
@@ -696,7 +723,7 @@ final class PlayerService: ObservableObject {
         if let activeRoute { routes.failed(activeRoute) }
         let position = PlaybackPositionPolicy.pauseSnapshot(livePosition: item.currentTime().seconds,
                                                             publishedPosition: progress)
-        startPlaying(track, indexUnchanged: true, resumeAt: max(position, isScrubbing ? progress : 0))
+        startPlaying(track, indexUnchanged: true, resumeAt: isScrubbing ? progress : position)
         return true
     }
     #endif
@@ -2085,6 +2112,18 @@ final class PlayerService: ObservableObject {
     }
 
     private func resolveAndLoad(_ track: Track, generation: Int) async {
+        #if os(iOS)
+        // Bound the entire catalogue / script / asset operation, including a queued JS call.
+        let deadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(32)) } catch { return }
+            guard let self, self.isResolvingSource, self.resolveGeneration == generation else { return }
+            self.pause()
+            self.waitingForNetwork = self.routes.offline
+            self.playbackFailure = self.waitingForNetwork ? "网络不可用，联网后继续播放" : "解析超时，请重试或更换音源"
+            PlaybackDiagnostics.record(.resolutionFailed)
+        }
+        defer { deadline.cancel() }
+        #endif
         defer {
             if generation == resolveGeneration {
                 isResolvingSource = false
@@ -2139,11 +2178,12 @@ final class PlayerService: ObservableObject {
                         resolved = try await LXUserAPIService.shared.resolveMusicURL(
                             for: track, quality: quality,
                             excluded: attempt == 0 ? attempts.excluded.union(routes.cooling) : attempts.excluded,
-                            preferredScript: attempts.preferredScript)
+                            preferredScript: attempts.preferredScript, retry: attempt > 0)
                         break
                     } catch {
                         guard generation == resolveGeneration, !Task.isCancelled else { return }
                         lastError = error
+                        if error is CancellationError || routes.offline { break }
                         if let lxError = error as? LXUserAPIService.LXError,
                            case .missingCapability = lxError { break }
                         if attempt == 0 {
@@ -2156,6 +2196,7 @@ final class PlayerService: ObservableObject {
                 }
                 guard !Task.isCancelled, generation == resolveGeneration else { return }
                 activeRoute = resolved.route
+                recoveringRoute = true
                 audioSource = [resolved.scriptName, resolved.route?.platform].compactMap { $0 }.joined(separator: " · ")
                 resolvedURL = resolved.url
                 servedByLXQuality = resolved.qualityIsVerified ? resolved.quality : nil

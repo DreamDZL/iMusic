@@ -188,16 +188,17 @@ final class LXUserAPIService: ObservableObject {
     }
 
     func resolveMusicURL(for track: Track, quality: String, excluded: Set<AudioRoute> = [],
-                         preferredScript: String? = nil) async throws -> ResolvedURL {
+                         preferredScript: String? = nil, retry: Bool = false) async throws -> ResolvedURL {
         try await acquireSourceOperation()
         defer { releaseSourceOperation() }
         try Task.checkCancellation()
         return try await resolveMusicURLAcrossSources(for: track, quality: quality,
-                                                      excluded: excluded, preferredScript: preferredScript)
+                                                      excluded: excluded, preferredScript: preferredScript, retry: retry)
     }
 
     private func resolveMusicURLAcrossSources(for track: Track, quality: String,
-                                               excluded: Set<AudioRoute>, preferredScript: String?) async throws -> ResolvedURL {
+                                               excluded: Set<AudioRoute>, preferredScript: String?,
+                                               retry: Bool) async throws -> ResolvedURL {
         let primaryPlatform = self.primaryPlatform(for: track)
         let fallbackEnabled = platformFallbackEnabled()
         guard primaryPlatform != nil || fallbackEnabled else { throw LXCatalogError.unsupported }
@@ -250,15 +251,15 @@ final class LXUserAPIService: ObservableObject {
                 let supported = supportedQualityNames(for: requestTrack, platform: platform)
                 let tiers = supported.isEmpty ? ["128k"] : supported
                 let best = Self.lxQuality(for: quality, supported: tiers)
-                let alternatives = [best] + Array(tiers.prefix(while: { $0 != best }).reversed())
-                guard let requested = alternatives.first(where: {
-                    !excluded.contains(AudioRoute(script: source.id, platform: platform, tier: $0))
-                }) else { continue }
+                guard let requested = RouteAttempts.tier(best: best, ascending: tiers, excluded: excluded,
+                                                          script: source.id, platform: platform, retry: retry)
+                else { continue }
                 let route = AudioRoute(script: source.id, platform: platform, tier: requested)
                 do {
                     let response = try await request(
                         source: platform,
                         action: "musicUrl",
+                        timeout: playbackSources.count > 1 ? 8 : 12,
                         info: [
                             "type": protocolQualityToken(requested, platform: platform),
                             "musicInfo": musicInfo(
@@ -764,7 +765,7 @@ final class LXUserAPIService: ObservableObject {
         task.resume()
     }
 
-    private func request(source: String, action: String, info: [String: Any]) async throws -> [String: Any] {
+    private func request(source: String, action: String, timeout: Int = 20, info: [String: Any]) async throws -> [String: Any] {
         guard context != nil else { throw LXError.noSource }
         guard let route = scriptPlatform(for: source, action: action) else {
             throw LXError.missingCapability(source, action)
@@ -786,7 +787,7 @@ final class LXUserAPIService: ObservableObject {
                                                     "data": ["source": route, "action": action, "info": payload]])
                 requestTimeoutTasks[requestKey] = Task { @MainActor [weak self] in
                     do {
-                        try await Task.sleep(for: .seconds(20))
+                        try await Task.sleep(for: .seconds(timeout))
                     } catch {
                         return
                     }
