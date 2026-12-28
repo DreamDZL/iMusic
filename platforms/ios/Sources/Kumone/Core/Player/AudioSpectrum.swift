@@ -36,6 +36,22 @@ final class AudioSpectrum {
     private var analysisEnabled = true
     private init() {}
 
+    #if os(iOS)
+    func nextAnalyzer() -> AudioSpectrum {
+        let next = AudioSpectrum()
+        next.setAnalysisStride(analysisStride)
+        next.setAnalysisEnabled(analysisEnabled)
+        return next
+    }
+
+    func activate(_ next: AudioSpectrum) {
+        store = next.store
+        store.setAnalysisStride(analysisStride)
+        store.setAnalysisEnabled(analysisEnabled)
+        tapState = next.tapState
+    }
+    #endif
+
     /// True while the tap is actually delivering samples for the current track.
     var isLive: Bool { store.isLive }
 

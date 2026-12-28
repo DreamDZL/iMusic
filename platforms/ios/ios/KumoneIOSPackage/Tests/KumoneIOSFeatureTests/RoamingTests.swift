@@ -147,6 +147,19 @@ private func sample(_ id: Int, artist: String = "A") -> Track {
     #expect(legacy.resumeSeconds == nil)
 }
 
+@Test func transitionIsBoundedAndRespectsShortTracks() {
+    #expect(LocalTransition.off.overlap(remaining: 0, duration: 180) == nil)
+    #expect(LocalTransition.continuous.overlap(remaining: 1, duration: 180) == nil)
+    #expect(LocalTransition.continuous.overlap(remaining: 0, duration: 180) == 0)
+    #expect(LocalTransition.fade.overlap(remaining: 2, duration: 9) == nil)
+    #expect(LocalTransition.fade.overlap(remaining: 2, duration: 180) == 2)
+    for elapsed in [-1.0, 0, 1.5, 3, 6] {
+        let gains = LocalTransition.gains(elapsed: elapsed, duration: 3)
+        #expect(gains.incoming >= 0 && gains.outgoing >= 0)
+        #expect(gains.incoming + gains.outgoing == 1)
+    }
+}
+
 @MainActor @Test func alternateScriptPrecedesDowngradeAndManualSelectionIsHonored() async throws {
     func fixture(_ id: String) -> LXSourceStore.Source {
         LXSourceStore.Source(id: id, name: id, description: "", version: "1", author: "", homepage: "",

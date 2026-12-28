@@ -22,9 +22,11 @@ enum MusicLink: Equatable {
         case "playlist":
             guard parts.count == 1, let id = UUID(uuidString: String(parts[0])) else { return nil }
             self = .playlist(id)
-        case "radio": self = .radio
-        case "library": self = .library
-        case "now-playing", "nowplaying", "player", "": self = .player
+        case "radio" where parts.isEmpty: self = .radio
+        case "library" where parts.isEmpty: self = .library
+        case "now-playing", "nowplaying", "player", "":
+            guard parts.isEmpty else { return nil }
+            self = .player
         default: return nil
         }
     }

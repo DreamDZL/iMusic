@@ -2,6 +2,30 @@
 import AVFoundation
 import Network
 
+enum LocalTransition: String, CaseIterable {
+    case off, continuous, fade
+
+    var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .continuous: return "提前准备"
+        case .fade: return "交叉淡化 · 3 秒"
+        }
+    }
+
+    func overlap(remaining: Double, duration: Double) -> Double? {
+        guard self != .off, remaining.isFinite, remaining >= 0 else { return nil }
+        if remaining == 0 { return 0 }
+        guard self == .fade, duration >= 15, remaining <= 3 else { return nil }
+        return remaining
+    }
+
+    static func gains(elapsed: Double, duration: Double) -> (outgoing: Float, incoming: Float) {
+        let fraction = duration > 0 ? Float(min(1, max(0, elapsed / duration))) : 1
+        return (1 - fraction, fraction)
+    }
+}
+
 struct AudioRoute: Hashable {
     let script: String
     let platform: String

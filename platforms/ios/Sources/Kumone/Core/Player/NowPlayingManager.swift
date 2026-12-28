@@ -32,7 +32,7 @@ final class NowPlayingManager {
         guard !isAttached else { return }
         isAttached = true
         #if os(iOS)
-        let session = MPNowPlayingSession(players: [engine])
+        let session = MPNowPlayingSession(players: [engine, player.standbyEngine])
         session.automaticallyPublishesNowPlayingInfo = false
         self.session = session
         let center = session.remoteCommandCenter
@@ -177,6 +177,9 @@ final class NowPlayingManager {
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         infoCenter.nowPlayingInfo = info
         #if os(iOS)
+        if MoumusicPlaybackActivityManager.installed, let player {
+            MoumusicPlaybackActivityManager.shared.refresh(player, elapsed: elapsed, rate: rate)
+        }
         if rate > 0, let session, !session.isActive, session.canBecomeActive {
             session.becomeActiveIfPossible(completion: nil)
         }
