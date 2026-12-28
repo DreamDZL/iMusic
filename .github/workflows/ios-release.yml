@@ -1,4 +1,4 @@
-name: iOS unsigned release
+name: iOS 3.0 simulator validation
 
 on:
   workflow_dispatch:
@@ -12,13 +12,13 @@ on:
       - '.github/workflows/ios-release.yml'
 
 concurrency:
-  group: ios-widget-check-${{ github.ref }}
+  group: ios-simulator-check-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 80
     permissions:
       contents: read
 
@@ -32,146 +32,17 @@ jobs:
           set -euo pipefail
           brew untap aws/tap || true
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          xcodegen generate --spec project-widgets.yml
-
-      - name: Resolve release version
-        id: version
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          else
-            version="$(sed -n 's/^MARKETING_VERSION[[:space:]]*=[[:space:]]*//p' platforms/ios/ios/Config/Shared.xcconfig | head -n 1 | tr -d '[:space:]')"
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
           fi
-
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid marketing version: $version" >&2
-            exit 1
-          fi
-
-          echo "marketing_version=$version" >> "$GITHUB_OUTPUT"
-          echo "build_number=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
-          echo "Building iMusic $version ($GITHUB_RUN_NUMBER)"
-
-      - name: Build unsigned iOS app
-        timeout-minutes: 30
-        working-directory: platforms/ios/ios
-        env:
-          MARKETING_VERSION: ${{ steps.version.outputs.marketing_version }}
-          CURRENT_PROJECT_VERSION: ${{ steps.version.outputs.build_number }}
-        run: |
-          mkdir -p build
-          set -o pipefail
-          xcodebuild -jobs 2 \
-            -project KumoneIOS.xcodeproj \
-            -scheme KumoneIOS \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            MARKETING_VERSION="$MARKETING_VERSION" \
-            CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            DEVELOPMENT_TEAM= \
-            build 2>&1 | tee build/release.log
-
-      - name: Verify app bundle version
-        working-directory: platforms/ios/ios
-        env:
-          EXPECTED_VERSION: ${{ steps.version.outputs.marketing_version }}
-        run: |
-          app="build/Build/Products/Release-iphoneos/iMusic.app"
-          actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")"
-          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")"
-          echo "Bundle version: $actual ($build)"
-          if [[ "$actual" != "$EXPECTED_VERSION" ]]; then
-            echo "Bundle version mismatch: expected $EXPECTED_VERSION, got $actual" >&2
-            exit 1
-          fi
-          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
-          if [[ "$bundle_id" != "com.dreamzl.imusic.ios" ]]; then
-            echo "Bundle identifier mismatch: $bundle_id" >&2
-            exit 1
-          fi
-          promotion="$(/usr/libexec/PlistBuddy -c 'Print :CADisableMinimumFrameDurationOnPhone' "$app/Info.plist")"
-          if [[ "$promotion" != "true" ]]; then
-            echo "Built app is missing its ProMotion timing opt-in" >&2
-            exit 1
-          fi
-
-      - name: Package separate widget-enabled test IPA
-        working-directory: platforms/ios/ios
-        env:
-          RELEASE_VERSION: ${{ steps.version.outputs.marketing_version }}
-        run: |
-          mkdir -p dist/Payload
-          cp -R build/Build/Products/Release-iphoneos/iMusic.app dist/Payload/iMusic.app
-          ditto -c -k --sequesterRsrc --keepParent dist/Payload dist/imusic_ios_3.0_widget.ipa
-
-      - name: Verify main and embedded app extension device executables
-        working-directory: platforms/ios/ios
-        run: |
-          set -euo pipefail
-          PYTHONPATH=../../../scripts python3 - dist/imusic_ios_3.0_widget.ipa "$GITHUB_RUN_NUMBER" <<'PY'
-          import sys, zipfile, plistlib, hashlib
-          from pathlib import Path
-          from verify_ios_ipa import validate_members, inspect_macho, version_tuple, require
-
-          path = Path(sys.argv[1])
-          expected = sys.argv[2]
-          with zipfile.ZipFile(path) as archive:
-              names = validate_members(archive)
-              app = 'Payload/iMusic.app/'
-              widget = app + 'PlugIns/MusicWidget.appex/'
-              require({n.split('.appex/')[0] for n in names if '.appex/' in n} == {widget[:-7]}, 'Unexpected extensions')
-              require({n.split('.app/')[0] for n in names if '.app/' in n} == {app[:-5]}, 'Unexpected app')
-              for root, identifier in [(app, 'com.dreamzl.imusic.ios'), (widget, 'com.dreamzl.imusic.ios.widget')]:
-                  info = plistlib.loads(archive.read(root+'Info.plist'))
-                  require(info['CFBundleIdentifier'] == identifier, 'Unexpected bundle ID')
-                  require(info['CFBundleShortVersionString'] == '3.0' and info['CFBundleVersion'] == expected, 'Wrong version')
-                  require(info['DTPlatformName'] == 'iphoneos', 'Device platform required')
-                  minimum = version_tuple(info['MinimumOSVersion'])
-                  require(minimum == (27,0,0), 'Unexpected deployment target')
-                  if root == widget:
-                      require(info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension', 'Wrong extension')
-                      require(info['CFBundlePackageType'] == 'XPC!', 'Wrong package type')
-                  else:
-                      require(info['NSSupportsLiveActivities'] is True, 'Live Activities missing')
-                      require('imusic' in info['CFBundleURLTypes'][0]['CFBundleURLSchemes'], 'URL scheme missing')
-                      require('audio' in info['UIBackgroundModes'], 'Background audio missing')
-                  filename = root + info['CFBundleExecutable']
-                  require((names[filename].external_attr >> 16) & 0o111, 'Missing executable bit')
-                  binary = archive.read(filename)
-                  metadata = inspect_macho(binary, minimum)
-                  require(not metadata['signature_present'], 'Expected an unsigned build')
-                  if root == widget:
-                      require(b'imusic://now-playing' in binary, 'No playback deep link')
-                  print(identifier, info['CFBundleShortVersionString'], expected, metadata)
-              require(any(n.endswith('/LXUserAPIPreload.js') for n in names), 'Missing LX bridge')
-          print(hashlib.sha256(path.read_bytes()).hexdigest())
-          PY
-          echo "::notice::$(shasum -a 256 dist/*.ipa)"
-
-      - name: Upload widget variant
-        id: widget
-        uses: actions/upload-artifact@v6
-        with:
-          name: iMusic-ios-widget-unsigned
-          compression-level: 0
-          path: platforms/ios/ios/dist/imusic_ios_3.0_widget.ipa
-          if-no-files-found: error
-
-      - name: Record public artifact checksum
-        run: echo "::notice::${{ steps.widget.outputs.artifact-digest }}"
 
       - name: Prepare simulator binaries before starting CoreSimulator
         id: prepare_tests
-        if: ${{ !cancelled() && steps.widget.outcome == 'success' }}
         working-directory: platforms/ios/ios
         timeout-minutes: 25
         run: |
           set -euo pipefail
+          mkdir -p build
           xcodegen generate
           xcodebuild build-for-testing -project KumoneIOS.xcodeproj -scheme KumoneIOS \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build/test-derived \
@@ -185,13 +56,32 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          destination_id="$(xcrun simctl create iMusicQA 'iPhone 17' com.apple.CoreSimulator.SimRuntime.iOS-27-1)"
+          xcrun simctl list devices available -j > build/devices.json
+          destination_id="$(python3 - <<'PY'
+          import json, sys
+          with open('build/devices.json') as f:
+              devices = json.load(f)['devices']
+          choices = []
+          for runtime, models in devices.items():
+              if not runtime.startswith('com.apple.CoreSimulator.SimRuntime.iOS-27-'):
+                  continue
+              for device in models:
+                  name = device['name']
+                  if device['isAvailable'] and name.startswith('iPhone'):
+                      choices.append((name == 'iPhone 17', runtime.endswith('-27-2'), runtime, name, device['udid']))
+          if not choices:
+              sys.exit('No iOS 27 phone simulators found')
+          _, _, runtime, name, udid = max(choices)
+          print(f'::notice::Selected {name} on {runtime}', file=sys.stderr)
+          print(udid)
+          PY
+          )"
           test -n "$destination_id"
           xcrun simctl bootstatus "$destination_id" -b
           echo "SIMULATOR_ID=$destination_id" >> "$GITHUB_ENV"
 
       - name: Run feature tests
-        timeout-minutes: 24
+        timeout-minutes: 16
         if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         working-directory: platforms/ios/ios
         run: |
@@ -204,7 +94,7 @@ jobs:
             -skip-testing:KumoneIOSUITests CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/feature.log
 
       - name: Run iOS 27 UI regression tests
-        timeout-minutes: 24
+        timeout-minutes: 16
         if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         working-directory: platforms/ios/ios
         run: |
@@ -237,6 +127,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO 2>&1 | tee build/ui.log
 
       - name: Export UI test attachments
+        timeout-minutes: 2
         if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         working-directory: platforms/ios/ios
         run: |
