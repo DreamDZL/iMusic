@@ -12,12 +12,17 @@ private func sample(_ id: Int, artist: String = "A") -> Track {
     var state = RouteAttempts()
     let first = AudioRoute(script: "a", platform: "wy", tier: "flac")
     let second = AudioRoute(script: "a", platform: "wy", tier: "320k")
-    #expect(state.fail(nil, local: true))
-    #expect(state.fail(first, local: false))
-    #expect(!state.fail(first, local: false))
+    let skipLocal = state.fail(nil, local: true)
+    #expect(skipLocal)
+    let tryAlternate = state.fail(first, local: false)
+    #expect(tryAlternate)
+    let repeatFailure = !state.fail(first, local: false)
+    #expect(repeatFailure)
     #expect(!state.excluded.contains(second))
-    #expect(state.fail(second, local: false))
-    #expect(!state.fail(AudioRoute(script: "b", platform: "wy", tier: "128k"), local: false))
+    let lastRetry = state.fail(second, local: false)
+    #expect(lastRetry)
+    let exhausted = !state.fail(AudioRoute(script: "b", platform: "wy", tier: "128k"), local: false)
+    #expect(exhausted)
 }
 
 @Test func newBatchSkipsDisplayedAndSpreadsAdjacentArtists() {
@@ -28,10 +33,22 @@ private func sample(_ id: Int, artist: String = "A") -> Track {
 
 @Test func playerLinksCannotUseUnknownSchemes() throws {
     let id = UUID()
-    #expect(MusicLink(try #require(URL(string: "imusic://now-playing"))) == .player)
-    #expect(MusicLink(try #require(URL(string: "moumusic://playlist/\(id)"))) == .playlist(id))
-    #expect(MusicLink(try #require(URL(string: "https://now-playing"))) == nil)
-    #expect(MusicLink(try #require(URL(string: "imusic://playlist/invalid"))) == nil)
+    do {
+        let url = try #require(URL(string: "imusic://now-playing"))
+        #expect(MusicLink(url) == .player)
+    }
+    do {
+        let url = try #require(URL(string: "moumusic://playlist/\(id)"))
+        #expect(MusicLink(url) == .playlist(id))
+    }
+    do {
+        let url = try #require(URL(string: "https://now-playing"))
+        #expect(MusicLink(url) == nil)
+    }
+    do {
+        let url = try #require(URL(string: "imusic://playlist/invalid"))
+        #expect(MusicLink(url) == nil)
+    }
 }
 
 @MainActor @Test func userFeedbackCanBeUndoneAndListensSurviveRestart() throws {
@@ -67,4 +84,90 @@ private func sample(_ id: Int, artist: String = "A") -> Track {
     let track = try #require(tracks.first)
     let description = await PlaybackRoutes.format(track)
     #expect(description?.contains("48 kHz") == true)
+}
+
+@Test func legacyListeningEventMigratesAndConfirmationIsAccountScoped() throws {
+    let identity = ListeningTrackIdentity(track: sample(3).withSource("tx"))
+    let event = ListeningSyncEvent(id: UUID(), track: identity, sourceID: 0, seconds: 73)
+    var queue = ListeningSyncQueue()
+    queue.pending = [event]
+    let encoded = try JSONEncoder().encode(queue)
+    var old = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    var events = try #require(old["pending"] as? [[String: Any]])
+    var track = try #require(events[0]["track"] as? [String: Any])
+    track.removeValue(forKey: "catalogKey")
+    events[0]["track"] = track
+    old["pending"] = events
+    let oldJSON = try JSONSerialization.data(withJSONObject: old)
+    let legacy = try JSONDecoder().decode(ListeningSyncQueue.self, from: oldJSON)
+    #expect(legacy.pending.first?.track.catalogKey == nil)
+    #expect(legacy.pending.first?.seconds == 73)
+    queue.markUnmatched(event)
+    let wrong = queue.confirm(event.id, as: sample(4))
+    #expect(!wrong)
+    let accepted = queue.confirm(event.id, as: sample(3))
+    let duplicate = queue.confirm(event.id, as: sample(3))
+    #expect(accepted && !duplicate)
+    #expect(queue.pending.count == 1)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let files = ListeningSyncFiles(directory: directory)
+    try files.save(queue, accountID: 42)
+    var restored = try files.load(accountID: 42)
+    let other = try files.load(accountID: 43)
+    #expect(restored.mappedID(for: identity) == 3)
+    #expect(other.mappedID(for: identity) == nil)
+    restored.pending[0].inFlight = true
+    restored.recoverInterruptedSubmissions()
+    restored.recoverInterruptedSubmissions()
+    #expect(restored.pending.isEmpty)
+    #expect(restored.uncertain?.count == 1)
+    restored.forgetLinks()
+    #expect(restored.mappedID(for: identity) == nil)
+}
+
+@Test func savedQueueRestoresDuplicateAndPositionWithOldFileFallback() throws {
+    let tracks = [sample(1), sample(2), sample(1)]
+    var state = PersistedPlaybackState(queue: tracks, queueItemIDs: ["a", "b", "c"],
+        shuffledQueue: [tracks[0], tracks[2], tracks[1]], shuffledItemIDs: ["a", "c", "b"],
+        playNextItemIDs: ["d"], currentIndex: 1, currentItemID: "c", currentID: 1,
+        currentKey: tracks[2].playbackKey, repeatMode: "all", shuffle: true,
+        recentContexts: nil, playNextQueue: [sample(4)], resumeSeconds: 73)
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    let restored = try decoder.decode(PersistedPlaybackState.self, from: encoder.encode(state))
+    let index = PlaybackQueuePolicy.restoredIndex(persistedIndex: nil, currentItemID: restored.currentItemID,
+        currentKey: restored.currentKey, currentID: restored.currentID,
+        in: restored.shuffledQueue ?? [], itemIDs: restored.shuffledItemIDs ?? [])
+    #expect(index == 1)
+    #expect(restored.resumeSeconds == 73)
+    #expect(restored.playNextQueue?.first?.id == 4)
+    state.resumeSeconds = nil
+    let legacy = try decoder.decode(PersistedPlaybackState.self, from: encoder.encode(state))
+    #expect(legacy.resumeSeconds == nil)
+}
+
+@MainActor @Test func alternateScriptPrecedesDowngradeAndManualSelectionIsHonored() async throws {
+    func fixture(_ id: String) -> LXSourceStore.Source {
+        LXSourceStore.Source(id: id, name: id, description: "", version: "1", author: "", homepage: "",
+            script: #"""
+                lx.on(lx.EVENT_NAMES.request, ({info}) => 'https://fixture.invalid/' + info.type)
+                lx.send(lx.EVENT_NAMES.inited, {sources:{wy:{type:'music',actions:['musicUrl'],qualitys:['128k','320k','flac']}}})
+                """#, sourceURL: nil)
+    }
+    let sources = [fixture("first"), fixture("second")]
+    let resolver = LXUserAPIService(sourceSnapshot: { (0, sources) }, platformFallbackEnabled: { false })
+    let track = sample(1)
+    let first = try await resolver.resolveMusicURL(for: track, quality: "lossless")
+    let route = try #require(first.route)
+    #expect(route.script == "first")
+    #expect(route.tier == "flac")
+    let alternative = try await resolver.resolveMusicURL(for: track, quality: "lossless", excluded: [route])
+    #expect(alternative.route?.script == "second")
+    #expect(alternative.quality == "flac")
+    let pinned = try await resolver.resolveMusicURL(for: track, quality: "lossless", excluded: [route],
+                                                   preferredScript: "first")
+    #expect(pinned.route?.script == "first")
+    #expect(pinned.quality == "320k")
+    #expect(!pinned.qualityIsVerified)
 }

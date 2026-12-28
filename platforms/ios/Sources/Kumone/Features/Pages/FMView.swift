@@ -107,10 +107,14 @@ struct FMView: View {
             Text(player.isFMMode ? "正在播放" : "个人电台")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text("iMusic 电台")
-                .font(.title3)
             #if os(iOS)
-            Text(player.isFMMode ? player.audioSource : (player.hasCurrentTrack ? "开启漫游后，可以随时回到当前队列" : "根据收藏和收听记录推荐"))
+            Text(player.isFMMode ? player.radioChannel.rawValue : channel.rawValue)
+                .font(.title3)
+            #else
+            Text("iMusic 电台").font(.title3)
+            #endif
+            #if os(iOS)
+            Text(player.isFMMode ? player.audioSource : (player.hasCurrentTrack ? "开启漫游后，可以随时回到当前队列" : "根据 iMusic 收藏和听歌记录推荐"))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 8)
@@ -229,10 +233,10 @@ struct FMView: View {
             Button {
                 player.togglePlayPause()
             } label: {
-                stationGlyph(player.isPlaying ? "pause.fill" : "play.fill")
+                stationGlyph(player.canPause ? "pause.fill" : "play.fill")
                     .contentTransition(.symbolEffect(.replace))
             }
-            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+            .accessibilityLabel(player.canPause ? "暂停" : "播放")
 
             Button {
                 player.fmNext()

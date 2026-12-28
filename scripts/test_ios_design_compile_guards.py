@@ -16,7 +16,7 @@ class IOSDesignCompileGuards(unittest.TestCase):
                 conditions.append(stripped[4:])
             elif stripped == "#endif":
                 conditions.pop()
-            if "private struct NativeTabReselectionObserver:" in line:
+            if "struct NativeTabReselectionObserver:" in line:
                 found = True
                 self.assertNotIn("false", conditions)
                 self.assertIn("os(iOS)", conditions)
@@ -123,13 +123,17 @@ class IOSDesignCompileGuards(unittest.TestCase):
         # one reversible public-UIKit timeline, without an opening colour mask.
         self.assertIn("host.modalPresentationStyle = .custom", cover)
         self.assertIn("shouldRemovePresentersView: Bool { false }", cover)
-        self.assertIn("anchor.window === container.window", cover)
-        self.assertIn("anchor.convert(anchor.bounds, to: container)", cover)
+        self.assertIn("window === referenceWindow", cover)
+        self.assertIn("view.convert(view.bounds, to: reference)", cover)
         self.assertIn("interruptibleAnimator(using context:", cover)
         self.assertIn("if let animator { return animator }", cover)
         self.assertIn("context.transitionWasCancelled", cover)
         self.assertIn("UIAccessibility.isReduceMotionEnabled", cover)
-        self.assertIn(".scaledBy(x: scale, y: scale)", cover)
+        self.assertIn("transform.a == transform.d", cover)
+        self.assertIn(".scaledBy(x: transform.a, y: transform.a)", cover)
+        self.assertIn("PlayerCorners.surface", cover)
+        self.assertIn('.zoom(sourceID: "now-playing", in: transitionSpace)', window)
+        self.assertIn('matchedTransitionSource(id: "now-playing", in: transitionSpace)', window)
         self.assertNotIn(".crossDissolve", cover)
         self.assertNotIn("snapshotView(", cover)
 

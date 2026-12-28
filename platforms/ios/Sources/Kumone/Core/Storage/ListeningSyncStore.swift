@@ -47,6 +47,23 @@ final class ListeningSyncStore: ObservableObject {
         if commit(queue, accountID: accountID) { schedule() }
     }
 
+    func confirm(_ id: UUID, as song: Track) -> Bool {
+        guard let accountID = session?.accountID, var queue = queues[accountID],
+              queue.confirm(id, as: song), commit(queue, accountID: accountID) else { return false }
+        schedule()
+        return true
+    }
+
+    func forgetLinks() {
+        guard let accountID = session?.accountID, var queue = queues[accountID] else { return }
+        queue.forgetLinks()
+        _ = commit(queue, accountID: accountID)
+    }
+
+    func mappedID(_ identity: ListeningTrackIdentity) -> Int? {
+        summary.mappedID(for: identity)
+    }
+
     func retryPending() {
         guard let accountID = session?.accountID, var queue = queues[accountID], worker == nil else { return }
         for index in queue.pending.indices where !queue.pending[index].inFlight {
@@ -97,7 +114,7 @@ final class ListeningSyncStore: ObservableObject {
                 AccountStore.shared.rememberListeningAccount(accountID, using: cookies)
             }
             let trackID: Int?
-            if let knownID = event.neteaseID ?? event.track.neteaseID {
+            if let knownID = event.neteaseID ?? event.track.neteaseID ?? mappedID(event.track) {
                 trackID = knownID
             } else {
                 trackID = try await NeteaseAPI.matchListeningTrack(event.track, using: cookies)

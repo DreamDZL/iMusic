@@ -266,6 +266,13 @@ final class PlayerService: ObservableObject {
     private var playNextItemIDs: [String] = []
     @Published private(set) var source: PlaySource = .none
     @Published private(set) var isPlaying = false
+    var canPause: Bool {
+        #if os(iOS)
+        isPlaying || waitingForNetwork
+        #else
+        isPlaying
+        #endif
+    }
     @Published private(set) var isBuffering = false
     @Published private(set) var isResolvingSource = false
     /// Safe, persistent failure text. Never publish a source's raw exception,
@@ -434,7 +441,7 @@ final class PlayerService: ObservableObject {
     @Published private var departure: ReturnPoint?
     var canReturn: Bool { departure != nil }
     private var visiting = false
-    private var radioChannel = RoamChannel.personal
+    @Published private(set) var radioChannel = RoamChannel.personal
     private var radioAnchor: [Track] = []
     private var attempts = RouteAttempts()
     private var activeRoute: AudioRoute?
@@ -442,7 +449,7 @@ final class PlayerService: ObservableObject {
     private var watchdog: Task<Void, Never>?
     private var itemFailureObserver: NSObjectProtocol?
     private var recordedStart: UUID?
-    private var waitingForNetwork = false
+    @Published private(set) var waitingForNetwork = false
     private let routes = PlaybackRoutes()
     @Published private(set) var mediaFormat: String?
     @Published private(set) var audioSource = ""
@@ -527,12 +534,16 @@ final class PlayerService: ObservableObject {
         watchdog = Task { [weak self, weak item] in
             var previous = -1.0
             var idle = 0
+            var lastSeek = -1
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, let item, self.resolveGeneration == generation,
                       self.engine.currentItem === item else { return }
                 let position = item.currentTime().seconds
-                if !self.isPlaying || self.isScrubbing || self.listeningSeekInProgress || self.fmAdvanceTask != nil {
+                // A held finger may pause the clock indefinitely. A pending AVPlayer seek must time out.
+                if !self.isPlaying || (self.isScrubbing && !self.listeningSeekInProgress)
+                    || self.seekRevision != lastSeek || self.fmAdvanceTask != nil {
+                    lastSeek = self.seekRevision
                     idle = 0
                 } else if position.isFinite && abs(previous - position) > 0.05 {
                     previous = position
@@ -557,7 +568,9 @@ final class PlayerService: ObservableObject {
         guard !refusal.contains(lastStatus), !refusal.contains(code),
               routeRevision == LXSourceStore.shared.configurationRevision else { return false }
         if !local && routes.offline {
+            let resume = livePlaybackTime
             settlePlaybackAsPaused()
+            progress = resume
             waitingForNetwork = true
             playbackFailure = "网络不可用，联网后继续播放"
             return true
@@ -675,7 +688,7 @@ final class PlayerService: ObservableObject {
                 guard let self,
                       let reasonValue = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                       let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue),
-                      reason == .oldDeviceUnavailable, self.isPlaying else { return }
+                      reason == .oldDeviceUnavailable, self.isPlaying || self.waitingForNetwork else { return }
                 self.pause()
             }
         }
@@ -949,8 +962,9 @@ final class PlayerService: ObservableObject {
         switch type {
         case .began:
             audioSessionActive = false
-            wasPlayingBeforeInterruption = isPlaying
-            if isResolvingSource { pause() }
+            let wasPlaying = isPlaying
+            if isResolvingSource || waitingForNetwork { pause() }
+            wasPlayingBeforeInterruption = wasPlaying
             if isPlaying {
                 // The system already silenced us; sync our state and UI.
                 sampleListeningPlayback(stopping: true)
@@ -1090,6 +1104,12 @@ final class PlayerService: ObservableObject {
             return // Silent fixture: no network, audio session or real media.
         }
         #endif
+        #if os(iOS)
+        if waitingForNetwork {
+            pause()
+            return
+        }
+        #endif
         if isPlaying {
             pause()
             return
@@ -1119,6 +1139,8 @@ final class PlayerService: ObservableObject {
 
     func pause() {
 #if os(iOS)
+        wasPlayingBeforeInterruption = false
+        if waitingForNetwork { playbackFailure = "已暂停，点按播放以重新连接" }
         waitingForNetwork = false
         PlaybackDiagnostics.record(.pause)
         contextTask?.cancel()
@@ -1146,6 +1168,7 @@ final class PlayerService: ObservableObject {
         isPlaying = false
         AudioSpectrum.shared.reset()
         NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+        persistState()
     }
 
     /// Publishes the precise AVPlayer clock before switching the UI to its
@@ -1814,6 +1837,7 @@ final class PlayerService: ObservableObject {
         if resumeAt == nil { attempts = RouteAttempts() }
         routeRevision = LXSourceStore.shared.configurationRevision
         waitingForNetwork = false
+        wasPlayingBeforeInterruption = false
         activeRoute = nil
         audioSource = ""
         mediaFormat = nil
@@ -2081,6 +2105,13 @@ final class PlayerService: ObservableObject {
         let assetTrack = await loadAudioTrack(from: asset, timeout: 2)
         guard generation == resolveGeneration else { return }
 
+        #if os(iOS)
+        guard !Task.isCancelled, url.isFileURL || routeRevision == LXSourceStore.shared.configurationRevision else {
+            playbackFailure = "音源设置已变化，请重新播放"
+            settlePlaybackAsPaused()
+            return
+        }
+        #endif
         let item = AVPlayerItem(asset: asset)
         var needsTap = true
         #if os(iOS)

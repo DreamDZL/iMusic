@@ -17,6 +17,7 @@ struct ListeningTrackIdentity: Codable, Equatable, Sendable {
     let artists: [String]
     let durationMS: Int
     let neteaseID: Int?
+    let catalogKey: String?
     let versions: Set<String>
 
     init(track: Track, observedDuration: TimeInterval = 0) {
@@ -26,6 +27,7 @@ struct ListeningTrackIdentity: Codable, Equatable, Sendable {
             : (observedDuration.isFinite && observedDuration > 0 && observedDuration < 86_400
                 ? Int(observedDuration * 1_000) : 0)
         let normalized = track.normalizedForLXPlayback()
+        catalogKey = normalized.playbackKey
         neteaseID = normalized.source == "wy" && track.id > 0 ? track.id : nil
         versions = Self.recordingVersions(track)
     }
@@ -108,8 +110,40 @@ struct ListeningSyncQueue: Codable, Equatable {
     private(set) var unmatchedCount = 0
     private(set) var uncertainCount = 0
     private(set) var lastSuccess: Success?
+    // Optional so a v2.2 queue decodes in place. These live inside the account's atomic file.
+    private(set) var unmatched: [ListeningSyncEvent]?
+    private(set) var uncertain: [ListeningSyncEvent]?
+    private(set) var links: [String: Int]?
+
+    func mappedID(for identity: ListeningTrackIdentity) -> Int? {
+        guard let key = identity.catalogKey else { return nil }
+        return links?[key]
+    }
+
+    mutating func confirm(_ id: UUID, as song: Track) -> Bool {
+        guard let event = unmatched?.first(where: { $0.id == id }), !event.inFlight,
+              !pending.contains(where: { $0.id == id }),
+              song.id > 0, song.normalizedForLXPlayback().source == "wy",
+              event.track.uniqueMatch(in: [song]) == song.id else { return false }
+        unmatched?.removeAll { $0.id == id }
+        if let key = event.track.catalogKey {
+            var updated = links ?? [:]
+            updated[key] = song.id
+            links = updated
+        }
+        var retry = event
+        retry.neteaseID = song.id
+        retry.retryAfter = .distantPast
+        pending.append(retry)
+        return true
+    }
+
+    mutating func forgetLinks() { links = nil }
+
 
     mutating func recoverInterruptedSubmissions() {
+        let interrupted = pending.filter(\.inFlight)
+        if !interrupted.isEmpty { uncertain = Array((interrupted + (uncertain ?? [])).prefix(50)) }
         uncertainCount += pending.filter(\.inFlight).count
         pending.removeAll(where: \.inFlight)
     }
@@ -123,6 +157,7 @@ struct ListeningSyncQueue: Codable, Equatable {
             acceptedSeconds += event.seconds
             lastSuccess = Success(title: event.track.title, seconds: event.seconds, date: now)
         case .uncertain:
+            uncertain = Array(([event] + (uncertain ?? [])).prefix(50))
             pending.remove(at: index)
             uncertainCount += 1
         case .retryable:
@@ -135,6 +170,7 @@ struct ListeningSyncQueue: Codable, Equatable {
 
     mutating func markUnmatched(_ event: ListeningSyncEvent) {
         guard let index = pending.firstIndex(where: { $0.id == event.id }) else { return }
+        unmatched = Array(([event] + (unmatched ?? [])).prefix(100))
         pending.remove(at: index)
         unmatchedCount += 1
     }

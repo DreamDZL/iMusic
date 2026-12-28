@@ -203,7 +203,11 @@ final class LXUserAPIService: ObservableObject {
         guard primaryPlatform != nil || fallbackEnabled else { throw LXCatalogError.unsupported }
         let snapshot = sourceSnapshot()
         let sourceRevision = snapshot.revision
-        let playbackSources = snapshot.sources.filter { preferredScript == nil || $0.id == preferredScript }
+        let enabled = snapshot.sources.filter { preferredScript == nil || $0.id == preferredScript }
+        // Try a healthy script at the requested tier before lowering quality on the failing one.
+        let failedScripts = Set(excluded.map(\.script))
+        let playbackSources = enabled.filter { !failedScripts.contains($0.id) }
+            + enabled.filter { failedScripts.contains($0.id) }
         guard !playbackSources.isEmpty else { throw LXError.noSource }
 
         var missingPrimaryCapabilityCount = 0
