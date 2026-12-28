@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - main
+      - codex/imusic-3-roam-ci
     tags:
       - "v*"
     paths:
@@ -20,7 +20,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 120
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout
@@ -58,7 +58,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Run iOS 27 UI regression tests
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         working-directory: platforms/ios/ios
         run: |
           set -euo pipefail
@@ -95,7 +95,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO
 
       - name: Export UI test attachments
-        if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
+        if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         working-directory: platforms/ios/ios
         run: |
           if [ -d build/tag-ui-tests.xcresult ]; then
@@ -105,7 +105,7 @@ jobs:
           fi
 
       - name: Upload UI regression results
-        if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
+        if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         uses: actions/upload-artifact@v6
         with:
           name: ios-ui-test-results
@@ -214,11 +214,3 @@ jobs:
           name: iMusic-ios-unsigned
           path: platforms/ios/ios/dist/imusic_ios_${{ steps.version.outputs.marketing_version }}.ipa
           if-no-files-found: error
-
-      - name: Attach IPA to GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: iMusic ${{ steps.version.outputs.marketing_version }} for iOS
-          body_path: platforms/ios/docs/release-notes-${{ steps.version.outputs.marketing_version }}.md
-          files: platforms/ios/ios/dist/imusic_ios_${{ steps.version.outputs.marketing_version }}.ipa
