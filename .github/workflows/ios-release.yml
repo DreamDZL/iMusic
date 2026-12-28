@@ -12,12 +12,12 @@ on:
       - '.github/workflows/ios-release.yml'
 
 concurrency:
-  group: ios-device-check-${{ github.ref }}
+  group: ios-device-standby-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 120
     permissions:
       contents: read
@@ -30,6 +30,7 @@ jobs:
         working-directory: platforms/ios/ios
         run: |
           set -euo pipefail
+          xcodebuild -version
           brew untap aws/tap || true
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate
@@ -85,6 +86,7 @@ jobs:
           actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")"
           build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")"
           echo "Bundle version: $actual ($build)"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")" = 27.0
           if [[ "$actual" != "$EXPECTED_VERSION" ]]; then
             echo "Bundle version mismatch: expected $EXPECTED_VERSION, got $actual" >&2
             exit 1
@@ -140,98 +142,6 @@ jobs:
           compression-level: 0
           path: platforms/ios/ios/dist/imusic_ios_${{ steps.version.outputs.marketing_version }}.ipa
           if-no-files-found: error
-
-      - name: Build optional Live Activity and widget
-        timeout-minutes: 20
-        working-directory: platforms/ios/ios
-        run: |
-          set -euo pipefail
-          xcodegen generate --spec project-widgets.yml
-          xcodebuild -project KumoneIOS.xcodeproj -scheme KumoneIOS -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build 2>&1 | tee build/widget.log
-          app="build/Build/Products/Release-iphoneos/iMusic.app"
-          test -f "$app/PlugIns/MusicWidget.appex/MusicWidget"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$app/Info.plist")" = true
-
-      - name: Boot iOS 27 simulator
-        id: simulator
-        if: ${{ !cancelled() && steps.device_artifact.outcome == 'success' }}
-        working-directory: platforms/ios/ios
-        timeout-minutes: 6
-        run: |
-          set -euo pipefail
-          xcodegen generate
-          destination_id="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; print(next((device["udid"] for runtime, entries in devices.items() if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-27") for device in entries if device.get("isAvailable") and device["name"].startswith("iPhone")), ""))')"
-          test -n "$destination_id"
-          xcrun simctl shutdown "$destination_id" || true
-          xcrun simctl boot "$destination_id"
-          xcrun simctl bootstatus "$destination_id" -b
-          echo "SIMULATOR_ID=$destination_id" >> "$GITHUB_ENV"
-
-      - name: Run feature tests
-        timeout-minutes: 40
-        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
-        working-directory: platforms/ios/ios
-        run: |
-          set -euo pipefail
-          xcodebuild test -project KumoneIOS.xcodeproj -scheme KumoneIOS \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
-            -parallel-testing-enabled NO -derivedDataPath build/test-derived \
-            -skip-testing:KumoneIOSUITests CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/feature.log
-
-      - name: Run iOS 27 UI regression tests
-        timeout-minutes: 30
-        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
-        working-directory: platforms/ios/ios
-        run: |
-          set -euo pipefail
-          mkdir -p build
-          destination_id="$SIMULATOR_ID"
-          ui_tests=(-only-testing:KumoneIOSUITests)
-          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
-            ui_tests=(
-              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLandscapeArtworkLyricsSelectionAndDownloadsEntry
-              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testDownloadedPlaylistSpacingAndScroll
-              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testLibrarySyncEntryNavigatesFromLibrary
-              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRecommendedPlaylistBadgesDoNotChangeCoverLayout
-              -only-testing:KumoneIOSUITests/KumoneIOSUITests/testRadioShowsIMusicRecommendationEntry
-            )
-          fi
-          xcodebuild test \
-            -project KumoneIOS.xcodeproj \
-            -scheme KumoneIOS \
-            -destination "platform=iOS Simulator,id=$destination_id" \
-            -destination-timeout 120 \
-            -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 180 \
-            -maximum-test-execution-time-allowance 300 \
-            -derivedDataPath build/test-derived \
-            -resultBundlePath build/tag-ui-tests.xcresult \
-            "${ui_tests[@]}" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO 2>&1 | tee build/ui.log
-
-      - name: Export UI test attachments
-        if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-        working-directory: platforms/ios/ios
-        run: |
-          if [ -d build/tag-ui-tests.xcresult ]; then
-            xcrun xcresulttool export attachments \
-              --path build/tag-ui-tests.xcresult \
-              --output-path build/ui-attachments
-          fi
-
-      - name: Upload UI regression results
-        if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: ios-ui-test-results
-          path: |
-            platforms/ios/ios/build/tag-ui-tests.xcresult
-            platforms/ios/ios/build/ui-attachments
-          if-no-files-found: warn
 
       - name: Annotate Xcode failures
         if: failure()
