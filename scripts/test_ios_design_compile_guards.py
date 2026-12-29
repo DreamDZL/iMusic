@@ -134,7 +134,7 @@ class IOSDesignCompileGuards(unittest.TestCase):
         self.assertIn(".scaledBy(x: transform.a, y: transform.a)", cover)
         self.assertIn("PlayerCorners.surface", cover)
         self.assertNotIn("imusic.zoom", window)
-        self.assertIn("interactionControllerForPresentation", cover)
+        self.assertIn("interactionControllerForPresentation(using animator:", cover)
         self.assertIn("if self.opening { artwork?.rebound() }", cover)
         gesture = window.split("private var playerGesture:", 1)[1].split(".onEnded", 1)[0]
         self.assertIn("transitionSource.updateLift", gesture)

@@ -637,7 +637,7 @@ struct NativeNowPlayingCover<Content: View>: UIViewControllerRepresentable {
             }
         }
 
-        func interactionControllerForPresentation(_ animator: UIViewControllerAnimatedTransitioning)
+        func interactionControllerForPresentation(using animator: UIViewControllerAnimatedTransitioning)
             -> UIViewControllerInteractiveTransitioning? {
             value.source.lift
         }
