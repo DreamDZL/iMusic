@@ -49,7 +49,8 @@ class IOSDesignCompileGuards(unittest.TestCase):
         player = (ROOT / "Features/Player/NowPlayingView.swift").read_text(encoding="utf-8")
         backdrop = player[player.index("private var artworkBackdrop"):]
         backdrop = backdrop[:backdrop.index("private func artworkGradient")]
-        self.assertIn("!player.isPlaying", backdrop, "backdrop must freeze while paused")
+        self.assertIn("let drifts = canMove && player.isPlaying", backdrop)
+        self.assertIn("!artworkPalette.isTransitioning && !drifts", backdrop)
         # Animations follow the device refresh rate (ProMotion 120 Hz);
         # without this key custom animations are capped at 60 Hz.
         plist = (ROOT.parents[1] / "ios/Config/Info.plist").read_text(encoding="utf-8")
@@ -93,7 +94,7 @@ class IOSDesignCompileGuards(unittest.TestCase):
         self.assertIn("CGSize(width: translation.x, height: translation.y)", cover)
         self.assertIn(".environment(\\.nowPlayingDismissRegion", cover)
         self.assertIn("registerRegion(view, acceptsTap: tap, excluded: excluded)", cover)
-        self.assertNotIn("UIPercentDrivenInteractiveTransition", cover)
+        self.assertIn("MiniPlayerLift: UIPercentDrivenInteractiveTransition", cover)
         live_drag = cover.split("private func dragChanged(", 1)[1].split("private func dragEnded(", 1)[0]
         self.assertIn("view.transform =", live_drag)
         self.assertNotIn("beginDismissal(", live_drag)
@@ -132,10 +133,24 @@ class IOSDesignCompileGuards(unittest.TestCase):
         self.assertIn("transform.a == transform.d", cover)
         self.assertIn(".scaledBy(x: transform.a, y: transform.a)", cover)
         self.assertIn("PlayerCorners.surface", cover)
-        self.assertIn('.zoom(sourceID: "now-playing", in: transitionSpace)', window)
-        self.assertIn('matchedTransitionSource(id: "now-playing", in: transitionSpace)', window)
+        self.assertNotIn("imusic.zoom", window)
+        self.assertIn("interactionControllerForPresentation", cover)
+        self.assertIn("if self.opening { artwork?.rebound() }", cover)
+        gesture = window.split("private var playerGesture:", 1)[1].split(".onEnded", 1)[0]
+        self.assertIn("transitionSource.updateLift", gesture)
+        self.assertIn("transitionSource?.endLift(commit: false)", window)
         self.assertNotIn(".crossDissolve", cover)
         self.assertNotIn("snapshotView(", cover)
+
+    def test_native_media_and_system_settings(self):
+        settings = (ROOT / "Features/Pages/SettingsView.swift").read_text(encoding="utf-8")
+        manager = (ROOT / "Core/Player/NowPlayingManager.swift").read_text(encoding="utf-8")
+        self.assertIn("infoCenter.nowPlayingInfo = info", manager)
+        self.assertNotIn("MoumusicPlaybackActivityManager", manager)
+        for flag in ("imusic.liveActivity", "imusic.zoom", "imusic.returnToPlayer", "imusic.disablePrefetch"):
+            self.assertNotIn(flag, settings)
+        for item in ("AccountSyncView()", "LXSourceManagerView()", "RestoreControls()", "exportLibraryBackup"):
+            self.assertIn(item, settings)
 
     def test_temporary_native_zoom_diagnostics_are_retired(self):
         window = (ROOT / "Features/IOSMainWindow.swift").read_text(encoding="utf-8")

@@ -119,8 +119,8 @@ enum NowPlayingPresentationMetrics {
     static let dismissPrediction: CGFloat = 190
     /// Tap-to-open uses a slightly longer settle than dismissal: the artwork
     /// anchor starts the zoom, then the full player completes its expansion.
-    static let expandTransitionDuration: TimeInterval = 0.48
-    static let dismissTransitionDuration: TimeInterval = 0.38
+    static let expandTransitionDuration: TimeInterval = 0.44
+    static let dismissTransitionDuration: TimeInterval = 0.36
     static let transitionSpringDamping: CGFloat = 0.90
     static func reboundDuration(pull: CGFloat) -> TimeInterval {
         0.24 + 0.14 * Double(min(1, max(0, pull / dismissDistance)))
@@ -165,8 +165,17 @@ enum NowPlayingPresentationMetrics {
         translation: CGFloat,
         predictedTranslation: CGFloat
     ) -> Bool {
-        translation < -miniPlayerExpandDistance
-            || predictedTranslation < -miniPlayerExpandPrediction
+        guard translation.isFinite, predictedTranslation.isFinite, translation < -6 else { return false }
+        // A deliberate reversal should close even after a long upward drag.
+        if predictedTranslation > translation + 68 && predictedTranslation > -miniPlayerExpandDistance {
+            return false
+        }
+        return translation < -miniPlayerExpandDistance || predictedTranslation < -miniPlayerExpandPrediction
+    }
+
+    static func liftProgress(translation: CGFloat, height: CGFloat) -> CGFloat {
+        guard translation.isFinite, height.isFinite, height > 0 else { return 0 }
+        return min(1, max(0, -translation / max(160, height * 0.56)))
     }
 
     /// The system can briefly report no accessory placement while it reparents

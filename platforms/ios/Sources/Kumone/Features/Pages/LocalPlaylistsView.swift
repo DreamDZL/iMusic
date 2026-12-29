@@ -24,6 +24,14 @@ struct LocalPlaylistsView: View {
                     .accessibilityIdentifier("libraryLikedSongs")
                     .listRowInsets(libraryCategoryInsets)
                     #if os(iOS)
+                    if !store.favoriteTracks.isEmpty || store.playlists.contains(where: { !$0.tracks.isEmpty }) {
+                        ForEach(LibraryCategory.allCases, id: \.self) { category in
+                            NavigationLink { LibraryIndexView(category: category) } label: {
+                                libraryRow(category.title, icon: category.symbol)
+                            }
+                            .listRowInsets(libraryCategoryInsets)
+                        }
+                    }
                     NavigationLink { DownloadsView() } label: {
                         libraryRow("已下载", icon: "arrow.down.circle")
                     }
@@ -239,11 +247,11 @@ struct LocalPlaylistsView: View {
     private func libraryRow(_ title: LocalizedStringKey, icon: String) -> some View {
         HStack(spacing: 13) {
             Image(systemName: icon)
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.primary)
+                .font(.title2.weight(.regular))
+                .foregroundStyle(Theme.accent)
                 .frame(width: 28)
             Text(title)
-                .font(.body.weight(.medium))
+                .font(.title3)
                 .foregroundStyle(.primary)
         }
         .frame(minHeight: 52)
@@ -261,7 +269,7 @@ struct LocalPlaylistsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: PlayerCorners.artwork(56), style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(playlist.name).font(.body.weight(.semibold)).lineLimit(2)
                 Text(["\(playlist.tracks.count) 首歌曲", playlist.sourceName]
@@ -991,3 +999,104 @@ private struct ReorderLocalTracksSheet: View {
         #endif
     }
 }
+
+#if os(iOS)
+enum LibraryCategory: CaseIterable {
+    case artists, albums, songs
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .artists: return "艺术家"
+        case .albums: return "专辑"
+        case .songs: return "歌曲"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .artists: return "music.mic"
+        case .albums: return "square.stack"
+        case .songs: return "music.note"
+        }
+    }
+
+    struct Collection: Identifiable {
+        let id: String
+        let name: String
+        var tracks: [Track]
+    }
+
+    /// Index only saved entries. A provider's numeric ID cannot identify an album across services.
+    func collections(_ tracks: [Track]) -> [Collection] {
+        var seen = Set<String>()
+        var groups: [String: Collection] = [:]
+        for track in tracks where seen.insert(track.playbackKey).inserted {
+            let provider = track.source ?? track.sourceMetadata["source"] ?? "wy"
+            let artist = track.artistNames.trimmingCharacters(in: .whitespacesAndNewlines)
+            let names: [(String, String)]
+            switch self {
+            case .songs:
+                names = [("all", "歌曲")]
+            case .artists:
+                let labels = Set(track.artists.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty })
+                names = labels.isEmpty ? [("", "未知艺术家")] : labels.map { ($0, $0) }
+            case .albums:
+                let album = track.album.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = track.album.id > 0 ? "\(provider):\(track.album.id):\(album)" : "\(provider):name:\(artist):\(album)"
+                names = [(key, album.isEmpty ? "未知专辑" : album)]
+            }
+            for (id, name) in names {
+                groups[id, default: Collection(id: id, name: name, tracks: [])].tracks.append(track)
+            }
+        }
+        return groups.values.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+}
+
+private struct LibraryIndexView: View {
+    let category: LibraryCategory
+    @ObservedObject private var library = LocalPlaylistStore.shared
+
+    var body: some View {
+        let items = category.collections(library.favoriteTracks + library.playlists.flatMap(\.tracks))
+        Group {
+            if items.isEmpty {
+                ContentUnavailableView("还没有歌曲", systemImage: "music.note")
+            } else if category == .songs, let songs = items.first {
+                trackList(songs)
+            } else {
+                List(items) { collection in
+                    NavigationLink {
+                        trackList(collection).navigationTitle(collection.name)
+                    } label: {
+                        HStack(spacing: 12) {
+                            CachedAsyncImage(url: collection.tracks.first?.album.picUrl?.resizedImageURL(128))
+                                .frame(width: 52, height: 52)
+                                .clipShape(.rect(cornerRadius: category == .artists ? 26 : PlayerCorners.artwork(52)))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(collection.name).lineLimit(1)
+                                Text(category == .albums ? (collection.tracks.first?.artistNames ?? "") : "\(collection.tracks.count) 首歌曲")
+                                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .navigationTitle(category.title)
+    }
+
+    private func trackList(_ collection: LibraryCategory.Collection) -> some View {
+        ScrollView {
+            TrackListView(tracks: collection.tracks, showsSummary: false)
+                .padding(.horizontal, Theme.Layout.contentInset - 10)
+            PlayerClearanceSpacer()
+        }
+    }
+}
+#endif

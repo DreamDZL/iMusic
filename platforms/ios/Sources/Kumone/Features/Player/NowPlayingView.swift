@@ -1,9 +1,12 @@
 import SwiftUI
 
 enum PlayerCorners {
-    static let surface: CGFloat = 24
+    static func surface(_ size: CGSize) -> CGFloat {
+        min(44, max(24, min(size.width, size.height) * 0.094))
+    }
+
     static func artwork(_ size: CGFloat) -> CGFloat {
-        min(16, max(Theme.Radius.small, size * 0.045))
+        min(16, max(6, 5 + size * 0.032))
     }
 }
 #if os(iOS)
@@ -47,6 +50,8 @@ struct NowPlayingView: View {
     @State private var portraitArtworkRect: CGRect = .zero
     @State private var lyricsControlsVisible = true
     @State private var lyricsControlsTask: Task<Void, Never>?
+    @State private var ambientStart: TimeInterval?
+    @State private var ambientElapsed: TimeInterval = 0
     @State private var showQualityPicker = false
     @State private var showComments = false
     @State private var showAddToPlaylist = false
@@ -58,6 +63,7 @@ struct NowPlayingView: View {
     @State private var skipForwardTrigger = 0
     @State private var skipBackTrigger = 0
     @State private var playPauseTrigger = 0
+    @State private var favoriteFeedback = 0
     #if os(iOS)
     @State private var showQueueOnMobile = false
     #endif
@@ -82,7 +88,12 @@ struct NowPlayingView: View {
             seededColors = tint.colors
         }
         #endif
-        _artworkImage = State(initialValue: seededImage)
+        // Reuse the miniature for the lift without marking the large cover as loaded.
+        var thumbnail: PlatformImage?
+        if seededImage == nil, let url = player.currentTrack?.album.picUrl?.resizedImageURL(128) {
+            thumbnail = ImageCache.shared.cachedImage(for: url)
+        }
+        _artworkImage = State(initialValue: seededImage ?? thumbnail)
         _artworkSourceKey = State(initialValue: seededImage == nil ? nil : player.currentTrack?.album.picUrl)
         _artworkPalette = State(initialValue: ArtworkPaletteTransition(colors: seededColors ?? .fallback))
     }
@@ -301,47 +312,37 @@ struct NowPlayingView: View {
     }
 
     private var artworkBackdrop: some View {
-        // Only palette changes need ticks. Static artwork no longer redraws
-        // two full-screen blurs throughout playback or page switching.
-        // Do not gate solely on !player.isPlaying: paused track changes still
-        // need to finish their palette cross-fade.
-        TimelineView(.animation(
-            minimumInterval: renderingBudget.minimumAnimationInterval,
-            paused: reduceMotion
-                || !renderingBudget.isSceneActive
-                || !renderingBudget.allowsContinuousEffects
-                || !artworkPalette.isTransitioning
+        let canMove = !reduceMotion && renderingBudget.isSceneActive && renderingBudget.allowsContinuousEffects
+        let drifts = canMove && player.isPlaying && !showLyricsOnMobile && !queuePageVisible
+        let interval = artworkPalette.isTransitioning ? renderingBudget.minimumAnimationInterval : 1.0 / 15
+        return TimelineView(.animation(
+            minimumInterval: interval,
+            paused: !canMove || (!artworkPalette.isTransitioning && !drifts)
         )) { _ in
             let uptime = ProcessInfo.processInfo.systemUptime
             let palette = artworkPalette.displayedColors(at: uptime)
+            let elapsed = ambientElapsed + (ambientStart.map { uptime - $0 } ?? 0)
+            let x = CGFloat(sin(elapsed * 0.24)) * 0.17
+            let y = CGFloat(cos(elapsed * 0.17)) * 0.11
             GeometryReader { geometry in
+                let reach = max(geometry.size.width, geometry.size.height) * 0.82
                 ZStack {
                     artworkGradient(for: palette)
-                    Circle()
-                        .fill(palette.primary.opacity(0.46))
-                        .frame(width: geometry.size.width * 1.15)
-                        .blur(radius: 78)
-                        .offset(
-                            x: -geometry.size.width * 0.24,
-                            y: -geometry.size.height * 0.22
-                        )
-                    Circle()
-                        .fill(palette.secondary.opacity(0.44))
-                        .frame(width: geometry.size.width * 0.98)
-                        .blur(radius: 92)
-                        .offset(
-                            x: geometry.size.width * 0.26,
-                            y: geometry.size.height * 0.08
-                        )
-                    LinearGradient(
-                        colors: [.black.opacity(0.04), .clear, .black.opacity(0.22)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
+                    RadialGradient(colors: [palette.secondary.opacity(0.66), palette.secondary.opacity(0)],
+                                   center: UnitPoint(x: 0.78 + x, y: 0.24 + y), startRadius: 0, endRadius: reach)
+                    RadialGradient(colors: [palette.primary.opacity(0.62), palette.primary.opacity(0)],
+                                   center: UnitPoint(x: 0.25 - x, y: 0.72 - y), startRadius: 0, endRadius: reach)
+                    Color.black.opacity(showLyricsOnMobile || queuePageVisible ? 0.24 : 0.10)
+                        .animation(pageAnimation, value: showLyricsOnMobile || queuePageVisible)
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .clipped()
             }
+        }
+        .onChange(of: drifts, initial: true) { _, moving in
+            let now = ProcessInfo.processInfo.systemUptime
+            if let start = ambientStart { ambientElapsed += now - start }
+            ambientStart = moving ? now : nil
         }
     }
 
@@ -557,13 +558,13 @@ struct NowPlayingView: View {
         // the lyrics page it hides completely (accessory row included) so the
         // lyrics run full screen, as in the system player; tapping the lower
         // part of the page brings it back.
-        let controlsHeight: CGFloat = isShortScreen ? 242 : 292
+        let controlsHeight = min(296, max(236, size.height * 0.37))
         let deckVisible = queuePageVisible || !showLyricsOnMobile || lyricsControlsVisible
         // Artwork takes the space left after the title row and deck, with the
         // same side margins as the controls (Apple's player keeps them equal).
         // Non-artwork content on the song page: top inset, spacers, the gap
         // below the artwork and the title row.
-        let songPageChrome: CGFloat = (isShortScreen ? 112 : 120) + (player.playbackFailure == nil ? 0 : 40)
+        let songPageChrome: CGFloat = isShortScreen ? 112 : 128
         let artworkSize = max(0, min(
             size.width - 64,
             size.height - controlsHeight - songPageChrome,
@@ -631,7 +632,7 @@ struct NowPlayingView: View {
                         identifier: (showLyricsOnMobile || queuePageVisible) ? "lyricsHeaderArtwork" : "nowPlayingArtworkImage",
                         anchorsCollapse: true
                     )
-                    .scaleEffect(rect.width > 120 && !player.isPlaying ? 0.74 : 1)
+                    .scaleEffect(rect.width > 120 && !player.isPlaying ? 0.80 : 1)
                     .animation(reduceMotion ? nil : (player.isPlaying ? NowPlayingMotion.artworkPlay : NowPlayingMotion.artworkPause), value: player.isPlaying)
                     .position(x: rect.midX, y: rect.midY)
                     .animation(portraitArtworkRect == .zero ? nil : pageAnimation, value: rect)
@@ -788,6 +789,7 @@ struct NowPlayingView: View {
                     }
                 }
             }
+            .modifier(PlayerPageEntrance())
             .accessibilityIdentifier("nowPlayingQueueScrollView")
         }
         .foregroundStyle(.white)
@@ -802,8 +804,8 @@ struct NowPlayingView: View {
     private static let deckRowSpacing: CGFloat = 4
 
     private func appleMusicPlaybackControls(height: CGFloat) -> some View {
-        let spacious = height > 260
-        let playbackControlsHeight: CGFloat = spacious ? 220 : 170
+        let playbackControlsHeight = height - Self.deckAccessoryHeight - Self.deckVerticalPadding * 2 - Self.deckRowSpacing
+        let spacious = playbackControlsHeight >= 210
 
         return ZStack(alignment: .bottom) {
             VStack(spacing: Self.deckRowSpacing) {
@@ -899,6 +901,7 @@ struct NowPlayingView: View {
                 lyricsColumn
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, landscape ? 0 : -16)
+                    .modifier(PlayerPageEntrance())
 
                 if hasLyricTranslation, landscape || lyricsControlsVisible {
                     HStack {
@@ -1483,7 +1486,8 @@ struct NowPlayingView: View {
         // Radius and shadow scale with the artwork, so the 56pt lyric header
         // thumbnail does not get the same 18pt corners as the hero artwork.
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .shadow(color: .black.opacity(size > 120 ? 0.32 : 0.2), radius: size > 120 ? 22 : 6, y: size > 120 ? 12 : 3)
+        .shadow(color: .black.opacity(size > 120 && player.isPlaying ? 0.28 : 0.16),
+                radius: min(21, size * 0.06), y: min(12, size * 0.035))
         .frame(width: size, height: size)
         .accessibilityLabel("专辑封面")
         .accessibilityIdentifier(identifier)
@@ -1577,28 +1581,51 @@ struct NowPlayingView: View {
                     .clipped()
                 }
                 .frame(height: compact ? 22 : 28)
-                artistLink(compact: compact)
+                if let failure = player.playbackFailure {
+                    Text(failure)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
+                        .accessibilityIdentifier("nowPlayingFailure")
+                } else {
+                    artistLink(compact: compact)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if let track = player.currentTrack {
-                let liked = localLibrary.isFavorite(track)
-                Button {
-                    localLibrary.toggleFavorite(track)
-                } label: {
-                    Image(systemName: liked ? "star.fill" : "star")
-                        .font(.system(size: compact ? 15 : 20, weight: .semibold))
-                        .foregroundStyle(.white.opacity(liked ? 1 : 0.9))
-                        // Fill/unfill morphs and the star bounces once.
-                        .contentTransition(.symbolEffect(.replace))
-                        .symbolEffect(.bounce, value: liked)
-                        .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                if player.playbackFailure != nil {
+                    Button { player.retryCurrentTrack() } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                    }
+                    .disabled(player.isResolvingSource)
+                    .accessibilityLabel("重试")
+                    .accessibilityHint(Text(player.playbackFailure ?? ""))
+                    .accessibilityIdentifier("retryCurrentTrack")
+                } else {
+                    let liked = localLibrary.isFavorite(track)
+                    Button {
+                        localLibrary.toggleFavorite(track)
+                        favoriteFeedback &+= 1
+                    } label: {
+                        Image(systemName: liked ? "star.fill" : "star")
+                            .font(.system(size: compact ? 15 : 20, weight: .semibold))
+                            .foregroundStyle(.white.opacity(liked ? 1 : 0.9))
+                            // Fill/unfill morphs and the star bounces once.
+                            .contentTransition(.symbolEffect(.replace))
+                            .symbolEffect(.bounce, value: reduceMotion ? false : liked)
+                            .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                    .sensoryFeedback(.selection, trigger: favoriteFeedback)
+                    .accessibilityIdentifier("nowPlayingFavorite")
                 }
-                .buttonStyle(.pressable)
-                .accessibilityLabel(liked ? "取消收藏" : "收藏")
-                .accessibilityIdentifier("nowPlayingFavorite")
 
                 Menu {
                     Button {
@@ -1670,23 +1697,6 @@ struct NowPlayingView: View {
         }
         .frame(maxWidth: 460)
 
-            if let failure = player.playbackFailure {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.circle")
-                    Text(failure)
-                        .font(.caption)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("重试") { player.retryCurrentTrack() }
-                        .font(.caption.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .disabled(player.isResolvingSource)
-                        .accessibilityIdentifier("retryCurrentTrack")
-                }
-                .foregroundStyle(.white.opacity(0.85))
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("nowPlayingFailure")
-            }
         }
     }
 
@@ -2068,8 +2078,21 @@ struct NowPlayingView: View {
     }
 }
 
-/// Only the active portrait page supplies an anchor. No cached screen-space
-/// rectangles can survive a rotation, safe-area change or controls reveal.
+private struct PlayerPageEntrance: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var ready = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(ready || reduced ? 1 : 0)
+            .offset(y: ready || reduced ? 0 : 12)
+            .onAppear {
+                withAnimation(reduced ? nil : .easeOut(duration: 0.24)) { ready = true }
+            }
+    }
+}
+
+/// Only the active portrait page supplies an anchor, including during a reversal.
 private struct PlayerArtworkAnchorKey: PreferenceKey {
     static var defaultValue: Anchor<CGRect>? { nil }
 

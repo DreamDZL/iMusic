@@ -7,12 +7,64 @@ import UIKit
 @MainActor
 final class NativeNowPlayingSource: ObservableObject {
     weak var view: UIView?
+    fileprivate var lift: MiniPlayerLift?
+
+    /// Return true only once, when the owner needs to present the player.
+    func updateLift(translation: CGFloat, presented: Bool) -> Bool {
+        guard let window = view?.window, !UIAccessibility.isReduceMotionEnabled else { return false }
+        let starting = lift == nil
+        if starting {
+            guard !presented, translation < 0 else { return false }
+            lift = MiniPlayerLift()
+        }
+        lift?.move(to: NowPlayingPresentationMetrics.liftProgress(
+            translation: translation, height: window.bounds.height))
+        return starting
+    }
+
+    func endLift(commit: Bool) {
+        lift?.settle(commit: commit)
+    }
 
     func frame(in reference: UIView) -> CGRect? {
         let referenceWindow = (reference as? UIWindow) ?? reference.window
         guard let view, let window = view.window, window === referenceWindow,
               !view.isHidden, PlayerCollapseGeometry.isUsableFrame(view.bounds) else { return nil }
         return view.convert(view.bounds, to: reference)
+    }
+}
+
+/// A fast flick can end before UIKit asks for the interaction controller.
+/// Buffer the latest sample and the release until the transition is ready.
+@MainActor
+fileprivate final class MiniPlayerLift: UIPercentDrivenInteractiveTransition {
+    private var ready = false
+    private var progress: CGFloat = 0
+    private var decision: Bool?
+
+    override func startInteractiveTransition(_ context: UIViewControllerContextTransitioning) {
+        super.startInteractiveTransition(context)
+        ready = true
+        update(progress)
+        if let decision { release(decision) }
+    }
+
+    func move(to fraction: CGFloat) {
+        guard decision == nil else { return }
+        progress = fraction
+        if ready { update(progress) }
+    }
+
+    func settle(commit: Bool) {
+        guard decision == nil else { return }
+        decision = commit
+        if ready { release(commit) }
+    }
+
+    private func release(_ commit: Bool) {
+        completionCurve = .easeOut
+        completionSpeed = commit ? 1.12 : 1.35
+        if commit { finish() } else { cancel() }
     }
 }
 
@@ -80,6 +132,7 @@ private final class NativeNowPlayingPassthroughView: UIView {
 @MainActor
 @Observable
 final class NativeNowPlayingArtworkSource {
+    @ObservationIgnored fileprivate weak var movingImage: UIImageView?
     @ObservationIgnored fileprivate weak var marker: NativeNowPlayingArtworkAnchor.Marker?
     fileprivate var isLifted = false
 }
@@ -123,6 +176,7 @@ fileprivate struct NativeNowPlayingArtworkAnchor: UIViewRepresentable {
     func updateUIView(_ view: Marker, context: Context) {
         view.source = source
         view.image = image
+        if let movingImage = source.movingImage { movingImage.image = image }
         view.cornerRadius = cornerRadius
         source.marker = view
     }
@@ -166,12 +220,13 @@ private final class NativeNowPlayingArtworkFlight {
         move(to: rest, radius: restRadius)
         // A sibling of the player stays opaque as the player and controls fade.
         container.insertSubview(imageView, aboveSubview: player)
+        source.movingImage = imageView
         source.isLifted = true
     }
 
     func follow(progress: CGFloat) {
         move(to: NativeNowPlayingCoordinates.interpolate(from: startFrame, to: targetFrame, progress: progress),
-             radius: startRadius + (Theme.Radius.small - startRadius) * progress)
+             radius: startRadius + (PlayerCorners.artwork(targetFrame.width) - startRadius) * progress)
     }
 
     func land(at frame: CGRect?, in window: UIWindow?) {
@@ -179,7 +234,7 @@ private final class NativeNowPlayingArtworkFlight {
             guard let window, let container = imageView.superview, container.window === window else { return nil }
             return window.convert(frame, to: container)
         }
-        move(to: liveTarget ?? targetFrame, radius: Theme.Radius.small)
+        move(to: liveTarget ?? targetFrame, radius: PlayerCorners.artwork((liveTarget ?? targetFrame).width))
     }
 
     func rebound() { move(to: restFrame, radius: restRadius) }
@@ -195,6 +250,7 @@ private final class NativeNowPlayingArtworkFlight {
     }
 
     func finish() {
+        source.movingImage = nil
         source.isLifted = false
         imageView.removeFromSuperview()
     }
@@ -236,6 +292,7 @@ struct NativeNowPlayingCover<Content: View>: UIViewControllerRepresentable {
 
     static func dismantleUIViewController(_ controller: UIViewController, coordinator: Coordinator) {
         (controller as? NativeNowPlayingPresenter)?.onAppear = nil
+        coordinator.cancelLift()
         coordinator.active = false
         coordinator.desired = false
         coordinator.cancelInteraction()
@@ -273,10 +330,15 @@ struct NativeNowPlayingCover<Content: View>: UIViewControllerRepresentable {
             desired = value.isPresented
         }
 
+        fileprivate func cancelLift() {
+            value.source.endLift(commit: false)
+        }
+
         fileprivate func update(_ value: NativeNowPlayingCover) {
             self.value = value
             if desired != value.isPresented {
                 desired = value.isPresented
+                if !desired { cancelLift() }
                 revision += 1
             }
             // The hosted tree observes playback itself. Replacing rootView on
@@ -325,12 +387,7 @@ struct NativeNowPlayingCover<Content: View>: UIViewControllerRepresentable {
                 host.view.backgroundColor = .clear
                 host.onAppear = { [weak self] in self?.reconcile() }
                 phase = .presenting
-                // Retain the coordinator until UIKit finishes, including representable teardown.
-                presenter.present(host, animated: true) { [self, weak host] in
-                    guard let host, self.host === host else { return }
-                    phase = .presented
-                    reconcile()
-                }
+                presenter.present(host, animated: true)
             case .presented:
                 if !desired { beginDismissal(requested: true) }
             case .presenting, .dismissing:
@@ -435,8 +492,8 @@ struct NativeNowPlayingCover<Content: View>: UIViewControllerRepresentable {
             view.clipsToBounds = true
             view.layer.cornerCurve = .continuous
             view.layer.cornerRadius = reduced ? 0
-                : initialCornerRadius + (PlayerCorners.surface - initialCornerRadius) * min(1, pose.progress * 4)
-            let fade = min(1, pose.progress * (artworkFlight == nil ? 0.2 : 1.55))
+                : initialCornerRadius + (PlayerCorners.surface(geometry.viewport.size) - initialCornerRadius) * min(1, pose.progress * 5)
+            let fade = min(1, max(0, (pose.progress - 0.12) / 0.80))
             view.alpha = reduced ? 1 : initialPullAlpha * (1 - fade)
             artworkFlight?.follow(progress: pose.progress)
         }
@@ -566,7 +623,23 @@ struct NativeNowPlayingCover<Content: View>: UIViewControllerRepresentable {
 
         func animationController(forPresented presented: UIViewController,
                                  presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-            NativeNowPlayingAnimator(opening: true, source: value.source)
+            NativeNowPlayingAnimator(opening: true, source: value.source, artworkSource: artworkSource) { [self] completed in
+                value.source.lift = nil
+                if completed {
+                    phase = .presented
+                } else {
+                    host = nil
+                    phase = .idle
+                    desired = false
+                    if active && value.isPresented { value.isPresented = false }
+                }
+                reconcile()
+            }
+        }
+
+        func interactionControllerForPresentation(_ animator: UIViewControllerAnimatedTransitioning)
+            -> UIViewControllerInteractiveTransitioning? {
+            value.source.lift
         }
 
         func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
@@ -809,7 +882,7 @@ private final class NativeNowPlayingAnimator: NSObject, UIViewControllerAnimated
         let geometry = PlayerCollapseGeometry(baseFrame: frame, viewport: container.bounds,
                                               sourceFrame: frozenTarget ?? source.frame(in: container))
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        let window = opening || reduceMotion ? nil : container.window
+        let window = reduceMotion ? nil : container.window
         let liveTarget = window.flatMap { window -> CGRect? in
             let geometry = PlayerCollapseGeometry(baseFrame: container.convert(frame, to: window),
                                                   viewport: window.bounds, sourceFrame: source.frame(in: window))
@@ -817,7 +890,7 @@ private final class NativeNowPlayingAnimator: NSObject, UIViewControllerAnimated
             return geometry.targetFrame
         }
         let artwork: NativeNowPlayingArtworkFlight?
-        if opening || reduceMotion {
+        if reduceMotion {
             artworkFlight?.finish()
             artwork = nil
         } else if let artworkFlight {
@@ -833,28 +906,31 @@ private final class NativeNowPlayingAnimator: NSObject, UIViewControllerAnimated
             ?? CGAffineTransform(translationX: 0, y: 24)
         let collapsed = NativeNowPlayingCoordinates.transform(containerTransform, from: container, to: player.superview ?? container)
             ?? CGAffineTransform(translationX: 0, y: 24)
+        let surfaceRadius = PlayerCorners.surface(container.bounds.size)
         let originalClipping = clippingBeforePull ?? player.clipsToBounds
         player.clipsToBounds = true
         player.layer.cornerCurve = .continuous
         if opening {
+            artwork?.land(at: liveTarget, in: window)
             player.transform = collapsed
             // Keep the real mini-player visible underneath until the full
             // surface has started to grow from its artwork anchor. Scaling the
             // complete player controls down to thumbnail size looks unlike the
             // system transition; fading them in avoids exposing that squeeze.
             player.alpha = 0
-            player.layer.cornerRadius = reduceMotion ? 0 : PlayerCorners.surface
+            player.layer.cornerRadius = reduceMotion ? 0 : surfaceRadius
         }
-        let spring = reduceMotion
-            ? UIViewPropertyAnimator(duration: transitionDuration(using: context), curve: .easeOut)
+        let spring = reduceMotion || context.isInteractive
+            ? UIViewPropertyAnimator(duration: transitionDuration(using: context), curve: context.isInteractive ? .linear : .easeOut)
             : UIViewPropertyAnimator(
                 duration: transitionDuration(using: context),
                 dampingRatio: NowPlayingPresentationMetrics.transitionSpringDamping
             )
         spring.addAnimations {
             player.transform = self.opening ? .identity : collapsed
-            player.layer.cornerRadius = self.opening || reduceMotion ? 0 : PlayerCorners.surface
-            artwork?.land(at: liveTarget, in: window)
+            player.layer.cornerRadius = self.opening || reduceMotion ? 0 : surfaceRadius
+            if self.opening { artwork?.rebound() }
+            else { artwork?.land(at: liveTarget, in: window) }
         }
         if opening {
             // Let the retained mini-player lead the motion by a beat, then
@@ -879,8 +955,8 @@ private final class NativeNowPlayingAnimator: NSObject, UIViewControllerAnimated
             player.layer.cornerRadius = 0
             player.clipsToBounds = originalClipping
             if self.opening && !completed { player.removeFromSuperview() }
-            context.completeTransition(completed)
             artwork?.finish()
+            context.completeTransition(completed)
             self.frameRate.stop()
             self.animator = nil
             self.completion?(completed)

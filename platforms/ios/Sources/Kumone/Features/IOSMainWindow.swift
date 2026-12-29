@@ -1,16 +1,6 @@
 import SwiftUI
 
 #if os(iOS)
-private struct PlayerTransitionSpace: EnvironmentKey {
-    static let defaultValue: Namespace.ID? = nil
-}
-private extension EnvironmentValues {
-    var playerTransitionSpace: Namespace.ID? {
-        get { self[PlayerTransitionSpace.self] }
-        set { self[PlayerTransitionSpace.self] = newValue }
-    }
-}
-
 enum MusicLink: Equatable {
     case player, radio, library, playlist(UUID)
 
@@ -57,10 +47,6 @@ public struct IOSMainWindow: View {
     @StateObject private var updateLog = IOSUpdateLogStore.shared
     private let startup = IOSStartupCoordinator.shared
     @StateObject private var nowPlayingSource = NativeNowPlayingSource()
-    @Namespace private var transitionSpace
-    @AppStorage("imusic.zoom") private var useZoom = false
-    @AppStorage("imusic.returnToPlayer") private var returnToPlayer = false
-    @State private var cameFromBackground = false
     @State private var pendingLink: MusicLink?
     @State private var started = false
     @Environment(\.colorScheme) private var systemColorScheme
@@ -86,7 +72,7 @@ public struct IOSMainWindow: View {
     public init() {}
 
     public var body: some View {
-        presentationRoot
+        interactiveRoot
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 PlaybackDiagnostics.record(.memoryWarning)
             }
@@ -147,12 +133,10 @@ public struct IOSMainWindow: View {
             .onChange(of: scenePhase) { phase in
                 RenderingBudget.shared.setSceneActive(phase == .active)
                 player.setSceneActive(phase == .active)
-                if phase == .background { cameFromBackground = true }
-                guard phase == .active else { return }
-                if cameFromBackground, returnToPlayer, player.isPlaying, pendingLink == nil {
-                    pendingLink = .player
+                guard phase == .active else {
+                    nowPlayingSource.endLift(commit: false)
+                    return
                 }
-                cameFromBackground = false
                 openPendingLink()
                 guard !IOSUITestMode.isEnabled else { return }
                 Task { @MainActor in
@@ -225,19 +209,6 @@ public struct IOSMainWindow: View {
             if LocalPlaylistStore.shared.playlist(id: id) != nil {
                 libraryPath.append(Destination.localPlaylist(id))
             }
-        }
-    }
-
-    @ViewBuilder private var presentationRoot: some View {
-        if useZoom && !reduceMotion {
-            appContent
-                .environment(\.playerTransitionSpace, transitionSpace)
-                .fullScreenCover(isPresented: $player.showNowPlaying) {
-                    IOSNowPlayingPresentation(isPresented: $player.showNowPlaying) { NowPlayingView() }
-                        .navigationTransition(.zoom(sourceID: "now-playing", in: transitionSpace))
-                }
-        } else {
-            interactiveRoot
         }
     }
 
@@ -506,7 +477,8 @@ struct IOSMiniPlayerBar: View {
     }
 
     @EnvironmentObject private var player: PlayerService
-    @Environment(\.playerTransitionSpace) private var transitionSpace
+    @GestureState private var dragging = false
+    @State private var verticalDrag = false
     @State private var swipeTrackKey: String?
     let presentation: Presentation
     let transitionSource: NativeNowPlayingSource?
@@ -517,14 +489,19 @@ struct IOSMiniPlayerBar: View {
     }
 
     var body: some View {
-        Group {
-            if let transitionSpace {
-                playerBarSurface.matchedTransitionSource(id: "now-playing", in: transitionSpace)
-            } else {
-                playerBarSurface
+        playerBarSurface
+            .simultaneousGesture(playerGesture)
+            .onChange(of: dragging) { _, active in
+                // SwiftUI resets GestureState even on system cancellation.
+                if !active { resetDrag() }
             }
-        }
-        .simultaneousGesture(playerGesture)
+            .onDisappear { resetDrag() }
+    }
+
+    private func resetDrag() {
+        if verticalDrag { transitionSource?.endLift(commit: false) }
+        swipeTrackKey = nil
+        verticalDrag = false
     }
 
     @ViewBuilder
@@ -598,7 +575,7 @@ struct IOSMiniPlayerBar: View {
                         NativeNowPlayingSourceAnchor(source: transitionSource)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: PlayerCorners.artwork(artworkSize), style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
 
             VStack(alignment: .leading, spacing: metadataSpacing) {
@@ -648,16 +625,35 @@ struct IOSMiniPlayerBar: View {
     }
 
     private var playerGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { _ in
-                if swipeTrackKey == nil { swipeTrackKey = player.currentTrack?.playbackKey }
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .updating($dragging) { _, active, _ in active = true }
+            .onChanged { value in
+                let delta = value.translation
+                if swipeTrackKey == nil {
+                    swipeTrackKey = player.currentTrack?.playbackKey
+                    verticalDrag = -delta.height > abs(delta.width) * 1.25
+                }
+                guard verticalDrag, swipeTrackKey == player.currentTrack?.playbackKey,
+                      let transitionSource else { return }
+                if transitionSource.updateLift(translation: delta.height, presented: player.showNowPlaying) {
+                    showNowPlaying()
+                }
             }
             .onEnded { value in
                 // A single axis decision prevents diagonal track swipes from
                 // also opening the player. Never skip a newly selected song
                 // when an async queue change arrives during this gesture.
                 let gestureTrackKey = swipeTrackKey
-                swipeTrackKey = nil
+                defer { resetDrag() }
+                if verticalDrag {
+                    let commit = gestureTrackKey == player.currentTrack?.playbackKey && player.hasCurrentTrack
+                        && NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
+                            translation: value.translation.height,
+                            predictedTranslation: value.predictedEndTranslation.height)
+                    transitionSource?.endLift(commit: commit)
+                    if commit && !player.showNowPlaying { showNowPlaying() }
+                    return
+                }
                 guard gestureTrackKey == player.currentTrack?.playbackKey,
                       player.hasCurrentTrack else { return }
                 if let direction = MiniPlayerSwipePolicy.trackDirection(
@@ -668,12 +664,6 @@ struct IOSMiniPlayerBar: View {
                     if direction < 0 { player.next() } else { player.previous() }
                     return
                 }
-                guard abs(value.translation.height) > abs(value.translation.width) * 1.25 else { return }
-                guard NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
-                    translation: value.translation.height,
-                    predictedTranslation: value.predictedEndTranslation.height
-                ) else { return }
-                showNowPlaying()
             }
     }
 

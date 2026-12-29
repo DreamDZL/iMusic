@@ -382,6 +382,22 @@ final class KumoneIOSUITests: XCTestCase {
     }
 
     @MainActor
+    func testMiniPlayerLiftAndDismiss() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-imusic-ui-testing", "-imusic-ui-player-fixture"]
+        app.launch()
+        let mini = app.buttons["miniPlayerOpenNowPlaying"]
+        XCTAssertTrue(mini.waitForExistence(timeout: 15))
+        let start = mini.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -210)))
+        let indicator = app.descendants(matching: .any)["nowPlayingDismissIndicator"].firstMatch
+        XCTAssertTrue(indicator.waitForExistence(timeout: 6))
+        indicator.tap()
+        XCTAssertTrue(mini.waitForExistence(timeout: 6))
+    }
+
+    @MainActor
     func testAppleMusicPlayerSongAndLyricsPages() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
@@ -768,7 +784,7 @@ final class KumoneIOSUITests: XCTestCase {
         XCTAssertTrue(favorites.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["我的歌单"].exists)
         XCTAssertFalse(app.staticTexts["艺人"].exists)
-        XCTAssertFalse(app.staticTexts["专辑"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["libraryDownloads"].exists)
         favorites.tap()
         XCTAssertTrue(app.navigationBars["收藏"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["playlistShuffle"].exists)

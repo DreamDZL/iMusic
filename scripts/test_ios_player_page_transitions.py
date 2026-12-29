@@ -41,7 +41,7 @@ class PlayerPageTransitionGuards(unittest.TestCase):
         self.assertIn(".animation(portraitArtworkRect == .zero ? nil : pageAnimation, value: rect)", overlay)
         self.assertIn('(showLyricsOnMobile || queuePageVisible) ? "lyricsHeaderArtwork" : "nowPlayingArtworkImage"', overlay)
         self.assertEqual(layout.count(".scaleEffect("), 1)
-        self.assertIn("rect.width > 120 && !player.isPlaying ? 0.74 : 1", overlay)
+        self.assertIn("rect.width > 120 && !player.isPlaying ? 0.80 : 1", overlay)
         for token in (".offset(", "NowPlayingMotion.page"):
             self.assertNotIn(token, layout)
 
@@ -103,13 +103,14 @@ class PlayerPageTransitionGuards(unittest.TestCase):
         self.assertIn("!UIAccessibility.isVoiceOverRunning", hide)
         self.assertNotIn(".spring(", hide)
 
-    def test_backdrop_only_ticks_during_palette_changes(self):
+    def test_background_motion_respects_scene_and_energy_budget(self):
         backdrop = self.section("private var artworkBackdrop", "private func artworkGradient")
-        self.assertIn("|| !artworkPalette.isTransitioning", backdrop)
-        self.assertIn("!renderingBudget.isSceneActive", backdrop)
-        self.assertIn("!renderingBudget.allowsContinuousEffects", backdrop)
-        self.assertNotIn("sin(", backdrop)
-        self.assertNotIn("cos(", backdrop)
+        self.assertIn("!reduceMotion && renderingBudget.isSceneActive && renderingBudget.allowsContinuousEffects", backdrop)
+        self.assertIn("canMove && player.isPlaying && !showLyricsOnMobile && !queuePageVisible", backdrop)
+        self.assertIn("!artworkPalette.isTransitioning && !drifts", backdrop)
+        self.assertNotIn(".blur(", backdrop)
+        layout = self.section("private func appleMusicCompactLayout", "private func artworkPlaceholder")
+        self.assertNotIn("player.playbackFailure", layout)
 
     def test_skip_feedback_is_system_symbol_effect_not_custom_animator(self):
         self.assertNotIn("keyframeAnimator", self.source)

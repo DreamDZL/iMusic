@@ -54,6 +54,29 @@ final class NowPlayingPresentationMetricsTests: XCTestCase {
         XCTAssertEqual(NowPlayingPresentationMetrics.dismissProgress(dragOffset: 600, height: 900), 1)
     }
 
+    func testLiftCanBeReversedAndStaysWithinUnitInterval() {
+        typealias Metrics = NowPlayingPresentationMetrics
+        XCTAssertEqual(Metrics.liftProgress(translation: 12, height: 800), 0)
+        XCTAssertEqual(Metrics.liftProgress(translation: -224, height: 800), 0.5, accuracy: 0.001)
+        XCTAssertEqual(Metrics.liftProgress(translation: -900, height: 800), 1)
+        XCTAssertEqual(Metrics.liftProgress(translation: -.infinity, height: 800), 0)
+        XCTAssertFalse(Metrics.shouldExpandFromMiniPlayer(translation: -80, predictedTranslation: 52))
+        XCTAssertTrue(Metrics.shouldExpandFromMiniPlayer(translation: -20, predictedTranslation: -90))
+        XCTAssertFalse(Metrics.shouldExpandFromMiniPlayer(translation: -12, predictedTranslation: -15))
+    }
+
+    func testCoverCornersAndLibraryGrouping() {
+        XCTAssertLessThan(PlayerCorners.artwork(36), PlayerCorners.artwork(300))
+        XCTAssertEqual(PlayerCorners.surface(CGSize(width: 400, height: 830)),
+                       PlayerCorners.surface(CGSize(width: 830, height: 400)))
+        let track = Track(id: 1, name: "Test", artists: [ArtistRef(id: 2, name: "Artist")],
+                          album: AlbumRef(id: 1, name: "Album", picUrl: nil), durationMS: 60000, source: "wy")
+        let saved = [track, track, track.withSource("tx")]
+        XCTAssertEqual(LibraryCategory.songs.collections(saved).first?.tracks.count, 2)
+        XCTAssertEqual(LibraryCategory.artists.collections(saved).count, 1)
+        XCTAssertEqual(LibraryCategory.albums.collections(saved).count, 2)
+    }
+
     func testMiniPlayerExpandAndCollapseUseStaggeredSpringCrossfade() {
         XCTAssertLessThan(NowPlayingPresentationMetrics.reboundDuration(pull: 8),
                           NowPlayingPresentationMetrics.reboundDuration(pull: 90))
