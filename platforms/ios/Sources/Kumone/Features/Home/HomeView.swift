@@ -326,7 +326,7 @@ struct HomeView: View {
     @State private var shelfWidth: CGFloat = 390
     @ScaledMetric(relativeTo: .subheadline) private var coverCaptionHeight: CGFloat = 70
     @ScaledMetric(relativeTo: .subheadline) private var recentCaptionHeight: CGFloat = 42
-    private let feedSectionSpacing: CGFloat = 20
+    private let feedSectionSpacing: CGFloat = 28
 
     var body: some View {
         ScrollView {
@@ -368,11 +368,10 @@ struct HomeView: View {
                 .accessibilityHint("更改首页为你推荐的音乐平台")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink(value: Destination.recents) {
-                    Image(systemName: "clock")
+                NavigationLink { AccountSyncView() } label: {
+                    Image(systemName: "person.crop.circle")
                 }
-                .accessibilityLabel("最近播放")
-                .accessibilityHint("打开最近播放的歌曲列表")
+                .accessibilityLabel("账号与服务")
             }
         }
         // Toolbar glyphs use the label colour like the system apps; the
@@ -534,7 +533,7 @@ struct HomeView: View {
             CoverCardBody(
                 coverURL: playlist.coverURL?.resizedImageURL(384),
                 title: playlist.name,
-                subtitle: [playlist.source.displayName, playlist.author].compactMap { $0 }.joined(separator: " · "),
+                subtitle: playlist.author,
                 playCount: playlist.playCount
             )
         }
@@ -612,15 +611,14 @@ struct HomeView: View {
 
     // MARK: - Feature cards
 
-    /// Portrait "Top Picks" cards: about 62% of the page width so the next
-    /// card peeks in, 3:4 ratio, eyebrow label above each card.
+    /// Keep the next cover visible without crowding the current caption.
     private var featureCardSize: CGSize {
         if shelfWidth >= 600 {
             let width = min(200, (shelfWidth - Theme.Layout.contentInset * 2 - 24) / 3)
             return CGSize(width: width, height: width)
         }
-        let width = min(260, max(200, (shelfWidth - Theme.Layout.contentInset * 2) * 0.66))
-        return CGSize(width: width, height: (width * 4 / 3).rounded())
+        let width = min(296, max(190, (shelfWidth - Theme.Layout.contentInset * 2) * 0.73))
+        return CGSize(width: width, height: (width * 1.16).rounded())
     }
 
     private var featureCards: some View {
@@ -636,7 +634,6 @@ struct HomeView: View {
                     // a separate login CTA when account sync is unavailable.
                     NavigationLink(value: Destination.daily) {
                         FeatureCard(
-                            eyebrow: String(localized: "为你推荐"),
                             title: String(localized: "每日推荐"),
                             subtitle: String(localized: "根据你的口味每日更新"),
                             icon: "calendar",
@@ -651,8 +648,7 @@ struct HomeView: View {
                         player.startFM()
                     } label: {
                         FeatureCard(
-                            eyebrow: String(localized: "电台"),
-                            title: String(localized: "电台推荐"),
+                            title: String(localized: "私人漫游"),
                             subtitle: radioSubtitle,
                             icon: "dot.radiowaves.left.and.right",
                             coverURL: (player.isFMMode ? player.currentTrack : nil)?
@@ -669,7 +665,6 @@ struct HomeView: View {
                             startHeartbeatMode()
                         } label: {
                             FeatureCard(
-                                eyebrow: String(localized: "根据收藏"),
                                 title: String(localized: "心动模式"),
                                 subtitle: heartbeatSubtitle,
                                 icon: "heart.fill",
@@ -687,14 +682,14 @@ struct HomeView: View {
             }
             .contentMargins(.horizontal, Theme.Layout.contentInset, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
-            .frame(height: size.height + FeatureCard.eyebrowHeight)
+            .frame(height: size.height)
         }
         .compatScrollClipDisabled()
     }
 
     private var radioSubtitle: String {
         #if os(iOS)
-        String(localized: "根据 iMusic 收藏和听歌记录")
+        String(localized: "从常听的歌出发")
         #else
         String(localized: "按首页平台连续播放推荐")
         #endif
@@ -710,7 +705,7 @@ struct HomeView: View {
 
     private var heartbeatSubtitle: String {
         #if os(iOS)
-        String(localized: "从收藏和听歌记录发现相似音乐")
+        String(localized: "发现和收藏相似的歌")
         #else
         String(localized: "你的收藏和相似推荐")
         #endif
@@ -837,13 +832,10 @@ struct HomeView: View {
 // MARK: - Feature card
 
 /// Portrait recommendation card in the style of the system "Top Picks"
-/// shelf: an eyebrow label above, artwork filling the card, and a soft
+/// shelf: artwork filling the card and a soft
 /// gradient band carrying the title. Without artwork it falls back to a
 /// tinted gradient with one large symbol, never an empty block.
 struct FeatureCard: View {
-    static let eyebrowHeight: CGFloat = 24
-
-    var eyebrow: String = ""
     let title: String
     let subtitle: String
     let icon: String
@@ -855,12 +847,6 @@ struct FeatureCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(eyebrow)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(height: Self.eyebrowHeight, alignment: .top)
-
             ZStack(alignment: .bottomLeading) {
                 background
                 LinearGradient(

@@ -331,7 +331,12 @@ final class SettingsManager: ObservableObject {
         // cannot silently keep requesting an official stream.
         playbackSourceMode = .thirdParty
         defaults.set(PlaybackSourceMode.thirdParty.rawValue, forKey: Keys.playbackSourceMode)
+        #if os(iOS)
+        // Keep legacy preferences on disk so a downgrade can still read them.
+        appearance = .auto
+        #else
         appearance = defaults.string(forKey: Keys.appearance).flatMap(AppAppearance.init) ?? .auto
+        #endif
         showLyricsTranslation = defaults.object(forKey: Keys.showTranslation) as? Bool ?? true
         showLyricsRomaji = defaults.object(forKey: Keys.showRomaji) as? Bool ?? false
         let legacyRomaji = defaults.object(forKey: Keys.showRomaji) as? Bool ?? false
@@ -351,6 +356,10 @@ final class SettingsManager: ObservableObject {
         homeRecommendationPlatform = storedPlatform.flatMap {
             LXCatalogPlatform.discoveryCases.contains($0) ? $0 : nil
         } ?? .wy
+        #if os(iOS)
+        enableSourcePlatformFallback = true
+        #else
         enableSourcePlatformFallback = defaults.object(forKey: Keys.sourcePlatformFallback) as? Bool ?? true
+        #endif
     }
 }

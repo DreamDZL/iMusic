@@ -746,7 +746,7 @@ final class PlayerService: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var itemStatusObservation: NSKeyValueObservation?
-    private var resolveGeneration = 0
+    private(set) var resolveGeneration = 0
     private var sourceResolutionTask: Task<Void, Never>?
     private var lyricsResolutionTask: Task<Void, Never>?
     private var seekCoordinator = PlaybackSeekCoordinator()
@@ -806,11 +806,6 @@ final class PlayerService: ObservableObject {
 #if os(iOS)
         routes.onReconnect = { [weak self] in self?.resumeOnline() }
         outputName = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
-        // Clear orphaned activities from the previous process before restoring playback.
-        if #available(iOS 16.2, *) {
-            MoumusicPlaybackActivityManager.shared.endExistingActivities()
-        }
-
         // Resume after interruptions (phone calls, WeChat voice messages, …).
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,

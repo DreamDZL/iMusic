@@ -130,7 +130,6 @@ final class PlaybackRoutes {
 
     func prepare(_ next: Track?) {
         guard let next, !expensive, !offline,
-              !UserDefaults.standard.bool(forKey: "imusic.disablePrefetch"),
               DownloadManager.shared.record(for: next) == nil else { clear(); return }
         let request = key(next)
         guard request != target || expiry < now else { return }
@@ -149,8 +148,7 @@ final class PlaybackRoutes {
 
     func take(_ track: Track) -> LXUserAPIService.ResolvedURL? {
         defer { clear() }
-        guard target == key(track), now < expiry, let cached,
-              !UserDefaults.standard.bool(forKey: "imusic.disablePrefetch") else { return nil }
+        guard target == key(track), now < expiry, let cached, !offline, !expensive else { return nil }
         return cached
     }
 

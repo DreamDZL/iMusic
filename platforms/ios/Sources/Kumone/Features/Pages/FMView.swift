@@ -15,6 +15,8 @@ struct FMView: View {
     @State private var recommendationRequest = UUID()
     @State private var previewSeeds: [Track] = []
     @State private var channel = RoamChannel.personal
+    @State private var selectionID = UUID()
+    @State private var playSelection = false
     @State private var seen: Set<String> = []
     @State private var page = 0
     @State private var showCovers = false
@@ -31,20 +33,14 @@ struct FMView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 #if os(iOS)
-                HStack {
-                    Picker("频道", selection: $channel) {
-                        ForEach(RoamChannel.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                    Spacer()
-                    if player.canReturn {
-                        Button("回到原队列", systemImage: "arrow.uturn.backward", action: player.returnToQueue)
-                    }
+                if player.canReturn {
+                    Button("回到原队列", systemImage: "arrow.uturn.backward", action: player.returnToQueue)
+                        .padding(.horizontal, Theme.Layout.contentInset)
                 }
-                .padding(.horizontal, Theme.Layout.contentInset)
                 #endif
                 stationCard
                 #if os(iOS)
+                stationShelf
                 if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal) }
                 if let last = localLibrary.lastSuppressed {
                     Button("撤销减少推荐 · " + last.name) { localLibrary.restoreFeedback(last); Task { await loadRecommendations() } }
@@ -67,7 +63,13 @@ struct FMView: View {
         }
         .navigationTitle("电台")
         #if os(iOS)
-        .task(id: channel) { await loadRecommendations() }
+        .task(id: selectionID) {
+            guard !Task.isCancelled else { return }
+            let autoplay = playSelection
+            playSelection = false
+            await loadRecommendations(autoplay: autoplay)
+        }
+        .onDisappear { playSelection = false }
         .onChange(of: downloads.records.count) { _, _ in
             if channel == .offline { Task { await loadRecommendations() } }
         }
@@ -98,6 +100,46 @@ struct FMView: View {
         player.isFMMode ? player.currentTrack : nil
     }
 
+    #if os(iOS)
+    private var stationShelf: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(RoamChannel.allCases) { station in
+                    Button {
+                        channel = station
+                        playSelection = true
+                        selectionID = UUID()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack {
+                                Image(systemName: station.symbol).font(.title2)
+                                Spacer()
+                                if station == channel && isLoadingRecommendations {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "play.circle.fill").font(.title3)
+                                }
+                            }
+                            Text(station.rawValue).font(.headline).lineLimit(1)
+                        }
+                        .foregroundStyle(station == channel ? Color.white : Color.primary)
+                        .padding(14)
+                        .frame(minWidth: 136)
+                        .background(station == channel ? Theme.accent : Color.secondary.opacity(0.1),
+                                    in: RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
+                    }
+                    .buttonStyle(.interactiveCard)
+                    .accessibilityLabel("播放" + station.rawValue)
+                    .accessibilityAddTraits(station == channel ? .isSelected : [])
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .contentMargins(.horizontal, Theme.Layout.contentInset, for: .scrollContent)
+        .scrollTargetBehavior(.viewAligned)
+    }
+    #endif
+
     // MARK: - Station card
 
     private var stationCard: some View {
@@ -114,7 +156,7 @@ struct FMView: View {
             Text("iMusic 电台").font(.title3)
             #endif
             #if os(iOS)
-            Text(player.isFMMode ? player.audioSource : (player.hasCurrentTrack ? "开启漫游后，可以随时回到当前队列" : "根据 iMusic 收藏和听歌记录推荐"))
+            Text(player.isFMMode ? "正在连续播放" : (player.hasCurrentTrack ? "开启漫游后，可以随时回到当前队列" : "根据 iMusic 收藏和听歌记录推荐"))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 8)
@@ -138,10 +180,10 @@ struct FMView: View {
 
                 HStack(alignment: .bottom, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(nowPlaying?.name ?? String(localized: "电台推荐"))
+                        Text((nowPlaying ?? recommendations.first)?.name ?? String(localized: "电台推荐"))
                             .font(.headline)
                             .lineLimit(1)
-                        Text(nowPlaying?.artistNames ?? String(localized: "点按播放开始收听"))
+                        Text((nowPlaying ?? recommendations.first)?.artistNames ?? String(localized: "点按播放开始收听"))
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.8))
                             .lineLimit(1)
@@ -197,7 +239,7 @@ struct FMView: View {
 
     @ViewBuilder
     private func stationArtwork(width: CGFloat, height: CGFloat) -> some View {
-        if let cover = nowPlaying?.album.picUrl?.resizedImageURL(768) {
+        if let cover = (nowPlaying ?? recommendations.first)?.album.picUrl?.resizedImageURL(768) {
             CachedAsyncImage(url: cover)
                 .frame(width: width, height: height)
                 .clipped()
@@ -392,8 +434,10 @@ struct FMView: View {
     }
     #endif
 
-    private func loadRecommendations(more: Bool = false) async {
+    private func loadRecommendations(more: Bool = false, autoplay: Bool = false) async {
         #if os(iOS)
+        let playbackGeneration = player.resolveGeneration
+        let wasPlaying = player.isPlaying
         guard !more || !isLoadingRecommendations else { return }
         let selected = channel
         let seeds = selected == .similar ? player.currentTrack.map { [$0] } ?? [] : localLibrary.radioSeeds
@@ -429,6 +473,8 @@ struct FMView: View {
             previewSeeds = seeds
             previewChannel = selected
             recommendations = tracks
+            if autoplay, playbackGeneration == player.resolveGeneration, wasPlaying == player.isPlaying,
+               let first = tracks.first { start(first) }
             let known = Set(LocalRadioRecommendations.familiarTracks(localLibrary).map(\.playbackKey))
             if selected == .personal && !tracks.isEmpty && tracks.allSatisfy({ known.contains($0.playbackKey) }) {
                 notice = "正在从资料库推荐熟悉的歌曲。"
@@ -472,3 +518,17 @@ struct FMView: View {
     }
     #endif
 }
+
+#if os(iOS)
+private extension RoamChannel {
+    var symbol: String {
+        switch self {
+        case .personal: return "dot.radiowaves.left.and.right"
+        case .familiar: return "heart.fill"
+        case .discovery: return "sparkles"
+        case .similar: return "waveform"
+        case .offline: return "arrow.down.circle.fill"
+        }
+    }
+}
+#endif

@@ -177,9 +177,6 @@ final class NowPlayingManager {
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         infoCenter.nowPlayingInfo = info
         #if os(iOS)
-        if MoumusicPlaybackActivityManager.installed, let player {
-            MoumusicPlaybackActivityManager.shared.refresh(player, elapsed: elapsed, rate: rate)
-        }
         if rate > 0, let session, !session.isActive, session.canBecomeActive {
             session.becomeActiveIfPossible(completion: nil)
         }
