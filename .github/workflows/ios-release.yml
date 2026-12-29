@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 98
+    timeout-minutes: 104
     permissions:
       contents: read
 
@@ -34,6 +34,7 @@ jobs:
             echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
           fi
           xcodegen generate
+          xcodegen --version || true
 
       - name: Resolve release version
         id: version
