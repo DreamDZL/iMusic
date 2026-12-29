@@ -1,4 +1,4 @@
-name: iOS unsigned release
+name: iOS unsigned release · 3.1 retry after #219
 
 on:
   workflow_dispatch:
@@ -34,7 +34,6 @@ jobs:
             echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
           fi
           xcodegen generate
-          xcodegen --version || true
 
       - name: Resolve release version
         id: version
